@@ -34,8 +34,8 @@
 
 | 文件 | SHA-256 |
 |---|---|
-| [CLI wheel](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.0/openjlink-0.2.0-py3-none-any.whl) | 见 v0.2.0 发布页 `openjlink-verification.json` |
-| [Skill/源码 ZIP](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.0/OpenJlink_0.2.0.zip) | 见 v0.2.0 发布页 `openjlink-verification.json` |
+| [CLI wheel](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.0/openjlink-0.2.0-py3-none-any.whl) | `ae6e124038be2ee071171a8d3c9db7131d8aac76eb6b358e27e13ef0a524d7ec` |
+| [Skill/源码 ZIP](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.0/OpenJlink_0.2.0.zip) | `901a8f17c8892cd4ae1e0f29ae0cda815aa79f50c627eb6c371d9af5d1ceec46` |
 
 在存放已校验 wheel 的下载/缓存目录中运行以下基准命令。仅在需要时补装 Python；复用已有解释器时，将 `--python` 参数换成它的实际路径：
 
