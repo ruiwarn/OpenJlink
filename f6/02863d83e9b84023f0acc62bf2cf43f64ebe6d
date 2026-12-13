@@ -1,0 +1,37 @@
+README.md
+  s_694d6f57a162dd::t_f5f7c8a814c2c4 5,7,9,11,15,17,19-22,30,37-38,44,55,57,60,79,82-84,86-88,91,93-101,114,120-121,123,131,135,137,139
+README.zh-CN.md
+  s_694d6f57a162dd::t_16c1cde8ae57f1 5,7,9,11,15,17,19-22,30,37-38,44,55,57,60,79,82-84,86-88,91,93-101,114,120-121,123,131,135,137,139
+SKILL.md
+  s_694d6f57a162dd::t_4206e5664c2398 15-20,26-28,30,38-41
+references/debugging.md
+  s_694d6f57a162dd::t_68676647b4cada 11,13,15-17,21-23,25,27,29,31,37
+references/setup.md
+  s_694d6f57a162dd::t_93bf0b971c05c5 10,19,21,25-28,30-34,37,39,41,43-47,49,51,53,55
+scripts/openjlink/locking.py
+  s_64e844171ba37c::t_f08656e3b007a3 1-376
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f602863d83e9b84023f0acc62bf2cf43f64ebe6d",
+  "prompts": {},
+  "sessions": {
+    "s_64e844171ba37c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26e48-7084-7292-9a4f-9b3d1fcecc6b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "ruiwarn <ruiwarn@gmail.com>"
+    },
+    "s_694d6f57a162dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e4a55d34-bb77-453f-9bcb-89cf12e1f681",
+        "model": "ccs-claude-qwen-3-8--Qwen/Qwen3.8-27B"
+      },
+      "human_author": "ruiwarn <ruiwarn@gmail.com>"
+    }
+  }
+}
