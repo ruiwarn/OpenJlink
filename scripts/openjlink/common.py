@@ -1,9 +1,34 @@
 import hashlib
 import json
 import math
-import os
 import time
 from pathlib import Path
+from openjlink.locking import (
+    FileLock,
+    ProbeQueueLock,
+    active_locked_serials,
+    inspect_probe_queues,
+    resolve_queue_limit,
+    resolve_wait_timeout,
+)
+
+__all__ = [
+    "FileLock",
+    "InputError",
+    "ProbeQueueLock",
+    "active_locked_serials",
+    "approval",
+    "file_info",
+    "hex_bytes",
+    "inspect_probe_queues",
+    "integer",
+    "memory_range",
+    "number",
+    "resolve_queue_limit",
+    "resolve_wait_timeout",
+    "timed_read",
+    "write_json",
+]
 
 
 class InputError(ValueError):
@@ -61,43 +86,6 @@ def write_json(path, value):
     with p.open("x", encoding="utf-8") as stream:
         json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
     return file_info(p)
-
-
-class FileLock:
-    def __init__(self, path):
-        self.path = Path(path)
-        self.file = None
-
-    def acquire(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        stream = self.path.open("a+b")
-        if stream.tell() == 0:
-            stream.write(b"0")
-            stream.flush()
-        stream.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            stream.close()
-            raise RuntimeError(f"Resource busy: {self.path.name}") from exc
-        self.file = stream
-        return self
-
-    def close(self):
-        if self.file:
-            self.file.close()
-            self.file = None
-
-    def __enter__(self):
-        return self.acquire()
-
-    def __exit__(self, *args):
-        self.close()
 
 
 def timed_read(probe, address, size, bits=8, byte_order="little"):

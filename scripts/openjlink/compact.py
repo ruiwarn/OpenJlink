@@ -59,12 +59,20 @@ def compact_result(operation, result):
         return {"regions": [{"address": r["address"], "size": r["size"], "hex": r["hex"]} for r in result["regions"]],
                 "transactions": result["transactions"], "atomic": result["atomic"]}
     if operation == "type_info":
-        return {k: result[k] for k in ("name", "address", "size", "encoding", "tag", "fields", "fields_truncated") if k in result}
+        return {k: result[k] for k in ("name", "address", "size", "encoding", "tag", "kind", "fields", "fields_truncated") if k in result}
     if operation == "search_symbols":
         return {"names": result["names"], "total": result["total"], "truncated": result["truncated"]}
     if operation == "load_symbols":
-        return {"generation": result["generation"][:12], "sha256": result["generation"],
-                "variables": result["variables"], "firmware_match": result["firmware_match"]}
+        out = {"generation": result["generation"][:12], "sha256": result["generation"],
+               "variables": result["variables"], "firmware_match": result["firmware_match"]}
+        if result.get("symbols_verified"):
+            out["symbols_verified"] = True
+        return out
+    if operation in ("verify_image", "program"):
+        out = _strip_boilerplate(result)
+        if isinstance(out.get("generation"), str):
+            out["generation"] = out["generation"][:12]
+        return out
     if operation == "read_peripherals":
         return {"device": result["device"],
                 "registers": [{"name": r["name"], "value": r["value"], "fields": r["fields"]} for r in result["registers"]]}

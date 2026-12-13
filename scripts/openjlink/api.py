@@ -1,11 +1,13 @@
 import inspect
 from openjlink.analysis.report import summarize_recording, compare_recordings, analyze_events, decode_systemview, export_rtt, render_recording
+from openjlink.common import integer, inspect_probe_queues
 from openjlink.debug.gdb import gdb_inspect, gdb_server_arguments
+from openjlink.hardware.probe import inventory
 from openjlink.host.process import run_build
 from openjlink.capture.telemetry import decode_packets
 from openjlink.symbols.elf import inspect_image
 from openjlink.protocol.serial import serial_ports, serial_exchange, modbus
-from openjlink.session import OPERATIONS, Workbench, dispatch
+from openjlink.session import OPERATIONS, Workbench, dispatch, inspect_environment_host, ping_payload
 
 
 EXTRAS = {
@@ -22,9 +24,69 @@ EXTRAS = {
     "serial_exchange": (serial_exchange, "One bounded serial exchange; writes require authorization; never replays"),
     "modbus": (modbus, "Modbus RTU FC1/2/3/4/5/6/15/16, explicit slave, zero retries"),
     "gdb_server_arguments": (gdb_server_arguments, "Generate official server argv with explicit target/plugin; does not launch"),
-    "gdb_inspect": (gdb_inspect, "Inspect an explicitly configured GDB server; may affect target execution")
+    "gdb_inspect": (gdb_inspect, "Inspect an explicitly configured GDB server; may affect target execution"),
 }
-OFFLINE = {"inspect_image", "decode_packets", "summarize_recording", "compare_recordings", "analyze_events", "decode_systemview", "export_rtt", "render_recording", "serial_ports", "gdb_server_arguments"}
+OFFLINE = {
+    "inspect_image",
+    "decode_packets",
+    "summarize_recording",
+    "compare_recordings",
+    "analyze_events",
+    "decode_systemview",
+    "export_rtt",
+    "render_recording",
+    "serial_ports",
+    "gdb_server_arguments",
+}
+STATELESS = {
+    "ping": lambda: ping_payload(None),
+    "inspect_environment": inspect_environment_host,
+    "discover_probes": inventory,
+    "queue_status": lambda serial=None: inspect_probe_queues(serial=integer(serial, 1) if serial is not None else None),
+}
+NEEDS_PROBE = {
+    "probe_info",
+    "read_memory",
+    "read_peripherals",
+    "read_regions",
+    "dump_memory",
+    "write_regions",
+    "set_speed",
+    "write_memory",
+    "read_variable",
+    "read_variables",
+    "write_variable",
+    "write_variables",
+    "verify_image",
+    "check_heartbeat",
+    "core_registers",
+    "debug_control",
+    "breakpoint",
+    "rtt_start",
+    "rtt_channels",
+    "rtt_read",
+    "rtt_write",
+    "rtt_stop",
+    "fault_snapshot",
+    "program",
+    "reset",
+    "erase",
+    "start_job",
+}
+ACCEPTS_SYMBOLS = {
+    "search_symbols",
+    "memory_map",
+    "type_info",
+    "symbolize",
+    "read_variable",
+    "read_variables",
+    "write_variable",
+    "write_variables",
+    "verify_image",
+    "check_heartbeat",
+    "fault_snapshot",
+    "program",
+}
 
 
 JOB_OPERATIONS = {
@@ -47,8 +109,10 @@ def signature(name):
 def catalog():
     result = {}
     for name in OPERATIONS.keys() | EXTRAS.keys():
-        result[name] = {"description": EXTRAS[name][1] if name in EXTRAS else OPERATIONS[name],
-                        "signature": str(signature(name))}
+        result[name] = {
+            "description": EXTRAS[name][1] if name in EXTRAS else OPERATIONS[name],
+            "signature": str(signature(name)),
+        }
     result["start_job"]["job_operations"] = {
         op: {"description": desc, "signature": str(method_signature(getattr(Workbench, method)))}
         for op, (method, desc) in JOB_OPERATIONS.items()
