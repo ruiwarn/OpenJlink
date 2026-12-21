@@ -1,0 +1,16 @@
+README.md
+  h_ef02cef13765d3 37-38
+README.zh-CN.md
+  h_ef02cef13765d3 37-38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c2ecd4c264e936932c942c806e7ea9ba4ebe30dd",
+  "prompts": {},
+  "humans": {
+    "h_ef02cef13765d3": {
+      "author": "ruiwarn <ruiwarn@gmail.com>"
+    }
+  }
+}
