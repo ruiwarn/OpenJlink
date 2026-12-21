@@ -2,6 +2,7 @@ import inspect
 from openjlink.analysis.report import summarize_recording, compare_recordings, analyze_events, decode_systemview, export_rtt, render_recording
 from openjlink.common import integer, inspect_probe_queues
 from openjlink.debug.gdb import gdb_inspect, gdb_server_arguments
+from openjlink.hardware.device_db import inspect_device
 from openjlink.hardware.probe import inventory
 from openjlink.host.process import run_build
 from openjlink.capture.telemetry import decode_packets
@@ -11,6 +12,7 @@ from openjlink.session import OPERATIONS, Workbench, dispatch, inspect_environme
 
 
 EXTRAS = {
+    "inspect_device": (inspect_device, "Query J-Link device Flash/RAM/FLM sector geometry and similar variants offline without hardware"),
     "inspect_image": (inspect_image, "Preview ELF/HEX/BIN load ranges and file hash without hardware access"),
     "decode_packets": (decode_packets, "Decode an explicit fixed telemetry packet layout with target time, sequence gaps and wrap detection"),
     "run_build": (run_build, "Run the exact authorized build/test argument list and hash explicit artifacts"),
@@ -27,6 +29,7 @@ EXTRAS = {
     "gdb_inspect": (gdb_inspect, "Inspect an explicitly configured GDB server; may affect target execution"),
 }
 OFFLINE = {
+    "inspect_device",
     "inspect_image",
     "decode_packets",
     "summarize_recording",

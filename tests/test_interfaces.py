@@ -264,7 +264,7 @@ def test_state_dir_after_subcommand_schema_jobs_and_session_help(tmp_path):
         assert (row["ok"] and row["result"]["operations"]) if "session" in args else row["operations"]
 
     schema = json.loads(subprocess.check_output(command + ["schema"], text=True))
-    assert len(schema) == 58
+    assert len(schema) == 59
     job_schema = json.loads(subprocess.check_output(command + ["schema", "start_job"], text=True))
     assert set(job_schema["job_operations"]) == {"program", "erase", "reset", "capture"}
     assert job_schema["terminal_states"] == ["completed", "failed", "unknown"]
@@ -278,7 +278,7 @@ def test_compact_cli_and_session_batch(tmp_path):
     full_raw = subprocess.check_output(command + ["schema"], text=True)
     compact_raw = subprocess.check_output(command + ["schema", "--compact"], text=True)
     compact_data = json.loads(compact_raw)
-    assert len(compact_data) == 58 and isinstance(compact_data["ping"], str)
+    assert len(compact_data) == 59 and isinstance(compact_data["ping"], str)
     assert len(compact_raw) < len(full_raw) * 0.6
     start_compact = json.loads(subprocess.check_output(command + ["schema", "--compact", "start_job"], text=True))
     assert set(start_compact) == {"signature", "job_operations", "terminal_states"}

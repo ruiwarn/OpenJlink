@@ -42,7 +42,11 @@ def compact_result(operation, result):
         return {"version": result["version"], "state_dir": result["state_dir"],
                 "operation_count": len(result.get("operations", []))}
     if operation == "probe_info":
-        return {k: result[k] for k in ("serial", "device", "interface", "speed_khz", "core", "voltage_mv", "halted", "devices_xml_path") if k in result}
+        return {
+            k: result[k]
+            for k in ("serial", "device", "interface", "speed_khz", "core", "voltage_mv", "halted", "devices_xml_path", "device_info", "similar_devices")
+            if k in result
+        }
     if operation == "read_variable":
         return {"name": result["name"], "value": result["value"], "firmware_verified": result["firmware_verified"]}
     if operation == "read_variables":
@@ -71,6 +75,11 @@ def compact_result(operation, result):
             out["verification_source"] = result["verification_source"]
         if result.get("verification_reason"):
             out["verification_reason"] = result["verification_reason"]
+        if result.get("device_mismatch"):
+            out["device_mismatch"] = result["device_mismatch"]
+        return out
+    if operation == "inspect_device":
+        out = {k: v for k, v in result.items() if k not in ("hardware_accessed", "device_databases")}
         return out
     if operation in ("verify_image", "program"):
         out = _strip_boilerplate(result)

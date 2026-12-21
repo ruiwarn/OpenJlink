@@ -7,7 +7,7 @@ Requires Python 3.10+ and a separately installed SEGGER J-Link Software Pack. Pr
 Install a persistent user-wide command with uv. Its tool environment keeps dependencies separate from project and system Python packages:
 
 ```text
-uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.1"
+uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.2"
 openjlink --version
 openjlink --help
 ```
@@ -24,17 +24,18 @@ OpenJlink automatically discovers installed SEGGER J-Link shared libraries (`JLi
 openjlink --version
 openjlink schema --compact
 openjlink inspect-environment --compact
+openjlink inspect-device --device Cortex-M4 --compact
 openjlink discover-probes
 openjlink queue-status
 openjlink inspect-image --path build/app.bin --base-address 0x08000000
 openjlink type-info --symbols build/app.elf --name AppConfig_t --compact
 openjlink probe-info --device Cortex-M4 --compact
 openjlink read-memory --device Cortex-M4 --address 0x08000000 --size 64 --compact
-openjlink program --device Cortex-M4 --path build/app.bin --base-address 0x08000000 --allowed-ranges '[{"address":134217728,"size":131072}]' --reset-after --confirm
+openjlink program --device Cortex-M4 --path build/app.bin --base-address 0x08000000 --reset-after --confirm
 openjlink --state-dir .openjlink-state --compact session --batch requests.jsonl --stop-on-error
 ```
 
-CLI subcommands, `schema`, and `call` accept both hyphens and underscores (`read-memory` or `read_memory`). Integers on CLI flags accept the `0x` prefix; JSON payloads use standard decimal numbers. `inspect-environment`, `discover-probes`, `queue-status`, `ping`, offline image/recording analysis, and one-shot commands supplying `--device` or `--symbols` do not require `--state-dir`.
+CLI subcommands, `schema`, and `call` accept both hyphens and underscores (`read-memory` or `read_memory`). Integers on CLI flags accept the `0x` prefix; JSON payloads use standard decimal numbers. `inspect-environment`, `inspect-device`, `discover-probes`, `queue-status`, `ping`, offline image/recording analysis, and one-shot commands supplying `--device` or `--symbols` do not require `--state-dir`.
 
 ## Cross-process concurrency and FIFO probe queue
 

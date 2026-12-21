@@ -31,6 +31,13 @@ from openjlink.common import (
     timed_read,
     write_json,
 )
+from openjlink.hardware.device_db import (
+    check_device_fit,
+    compute_erased_sectors,
+    find_similar_devices,
+    hydrate_device_geometry,
+    load_device_catalog,
+)
 from openjlink.hardware.probe import (
     check_probe_link,
     clear_diagnostics,
@@ -43,7 +50,7 @@ from openjlink.hardware.probe import (
     probe_halted,
     resolve_dll_path,
 )
-from openjlink.symbols.elf import Symbols, clip_segments, images, validate_ranges
+from openjlink.symbols.elf import Symbols, clip_segments, elf_file_ram_ranges, images, validate_ranges
 
 
 def inspect_environment_host():
@@ -71,7 +78,13 @@ def ping_payload(state_dir=None):
         "version": __version__,
         "state_dir": str(state_dir) if state_dir is not None else None,
         "operations": sorted(OPERATIONS),
-        "limits": {"direct_read_bytes": 4096, "regions": 16, "rtt_write_bytes": 256},
+        "limits": {
+            "direct_read_bytes": 4096,
+            "read_regions_bytes": 65536,
+            "preserve_bytes": 16 * 1024 * 1024,
+            "regions": 64,
+            "rtt_write_bytes": 256,
+        },
         "hardware_validation": "not_run",
         "engineering_policy": "explicit inputs; no project configuration discovery",
     }
@@ -123,6 +136,8 @@ class Workbench:
         self.factory = factory if factory is not None else (lambda dll_path=None: new_probe(dll_path, log_path=self.directory / "jlink.log"))
         self.probe = None
         self.selection = None
+        self.device_info = None
+        self._device_catalog = None
         self.probe_lock = None
         self.last_wait_ms = 0.0
         self.symbols = None
@@ -254,14 +269,21 @@ class Workbench:
             self.probe = probe
             self.selection = requested
             self.last_wait_ms = self.probe_lock.waited_ms
+            self._load_connected_device_info(probe, device, dll_path, resolved_xml)
             self._clear_verification(persist=False)
             self.quarantine = False
             self._restore_verification()
-            return {
+            status = {
                 **self.device_status(),
                 "waited_ms": self.probe_lock.waited_ms,
                 "queue_position": self.probe_lock.queue_position,
             }
+            if self.device_info is not None:
+                status["device_info"] = self._compact_device_info(self.device_info)
+                similar = find_similar_devices(device, self._device_catalog, limit=6)
+                if similar:
+                    status["similar_devices"] = similar
+            return status
         except BaseException as exc:
             detail = enrich_probe_error(probe, exc) if probe is not None else None
             if probe:
@@ -273,6 +295,52 @@ class Workbench:
             if detail and detail != str(exc) and not isinstance(exc, (InputError, TypeError)):
                 raise RuntimeError(detail) from exc
             raise
+
+    def _load_connected_device_info(self, probe, device, dll_path=None, devices_xml_path=None):
+        self.device_info = None
+        self._device_catalog = None
+        has_sdk_db = callable(getattr(probe, "num_supported_devices", None)) and callable(getattr(probe, "supported_device", None))
+        if not has_sdk_db and devices_xml_path is None:
+            return
+        with contextlib.suppress(Exception):
+            catalog, _ = load_device_catalog(dll_path=dll_path, devices_xml_path=devices_xml_path, probe=probe)
+            self._device_catalog = catalog
+            found = catalog.get(device)
+            if found is None:
+                ci = [v for k, v in catalog.items() if k.lower() == device.lower()]
+                found = ci[0] if len(ci) == 1 else None
+            self.device_info = hydrate_device_geometry(found) if found is not None else None
+
+    @staticmethod
+    def _compact_device_info(entry):
+        out = {
+            "name": entry["name"],
+            "flash_address": entry["flash_address"],
+            "flash_size": entry["flash_size"],
+            "ram_address": entry["ram_address"],
+            "ram_size": entry["ram_size"],
+        }
+        if entry.get("vendor"):
+            out["vendor"] = entry["vendor"]
+        if entry.get("core"):
+            out["core"] = entry["core"]
+        banks = []
+        for bank in entry.get("flash_banks") or []:
+            item = {
+                "name": bank.get("name"),
+                "base_address": bank["base_address"],
+                "size": bank["size"],
+            }
+            if bank.get("loader"):
+                item["loader"] = bank["loader"]
+            if bank.get("page_size") is not None:
+                item["page_size"] = bank["page_size"]
+            if bank.get("sectors"):
+                item["sectors"] = bank["sectors"]
+            banks.append(item)
+        if banks:
+            out["flash_banks"] = banks
+        return out
 
     def device_status(self):
         return {
@@ -286,7 +354,13 @@ class Workbench:
         }
 
     def probe_info(self):
-        return {**self.selection, **identity(self.require_probe())}
+        result = {**self.selection, **identity(self.require_probe())}
+        if self.device_info is not None:
+            result["device_info"] = self._compact_device_info(self.device_info)
+            similar = find_similar_devices(self.selection["device"], self._device_catalog, limit=6)
+            if similar:
+                result["similar_devices"] = similar
+        return result
 
     def require_probe(self):
         if not self.probe or self.quarantine:
@@ -307,6 +381,8 @@ class Workbench:
             finally:
                 self.probe = None
                 self.selection = None
+                self.device_info = None
+                self._device_catalog = None
                 self.rtt = False
                 self._clear_verification(persist=False)
                 self.breakpoints.clear()
@@ -444,6 +520,15 @@ class Workbench:
             result["verification_source"] = self._verification_source
         if reason is not None:
             result["verification_reason"] = reason
+        if self.device_info is not None:
+            fit = check_device_fit(
+                self.device_info,
+                flash_ranges=self.symbols.flash_ranges(),
+                ram_ranges=self.symbols.ram_ranges(),
+                catalog=self._device_catalog,
+            )
+            if not fit["ok"]:
+                result["device_mismatch"] = fit
         return result
 
     def search_symbols(self, query: str = "", limit: int = 30):
@@ -585,12 +670,26 @@ class Workbench:
             "safety_basis": "SVD declarations only; caller must verify vendor manual and revision",
         }
 
-    def read_regions(self, regions: list[dict]):
-        if not isinstance(regions, list) or not 1 <= len(regions) <= 16:
-            raise InputError("Supply 1..16 regions")
-        validate_ranges(regions, 4096, "regions")
-        if sum(r["size"] for r in regions) > 4096:
-            raise InputError("Snapshot total exceeds 4096 bytes")
+    def _read_chunked(self, address: int, size: int):
+        memory_range(address, size, 16 * 1024 * 1024)
+        buf = bytearray()
+        start_ns = time.monotonic_ns()
+        transactions = 0
+        for offset in range(0, size, 4096):
+            chunk = self.read_memory(address + offset, min(4096, size - offset))
+            buf.extend(bytes.fromhex(chunk["hex"]))
+            transactions += 1
+        end_ns = time.monotonic_ns()
+        return bytes(buf), start_ns, end_ns, transactions
+
+    def read_regions(self, regions: list[dict], atomic_halt: bool = False):
+        if type(atomic_halt) is not bool:
+            raise InputError("atomic_halt must be boolean")
+        if not isinstance(regions, list) or not 1 <= len(regions) <= 64:
+            raise InputError("Supply 1..64 regions")
+        validate_ranges(regions, 65536, "regions")
+        if sum(r["size"] for r in regions) > 65536:
+            raise InputError("Snapshot total exceeds 65536 bytes")
         spans = []
         for r in sorted(regions, key=lambda x: x["address"]):
             a, end = r["address"], r["address"] + r["size"]
@@ -598,20 +697,28 @@ class Workbench:
                 spans[-1][1] = max(spans[-1][1], end)
             else:
                 spans.append([a, end])
-        reads = [self.read_memory(a, b - a) for a, b in spans]
+        reads = []
+        transactions = 0
+        with self._with_optional_halt(atomic_halt):
+            for a, b in spans:
+                raw, start_ns, end_ns, tx_count = self._read_chunked(a, b - a)
+                reads.append({"address": a, "size": b - a, "data": raw, "start_ns": start_ns, "end_ns": end_ns})
+                transactions += tx_count
         result = []
         for r in regions:
             read = next(x for x in reads if x["address"] <= r["address"] and r["address"] + r["size"] <= x["address"] + x["size"])
             start = r["address"] - read["address"]
             result.append({
                 **r,
-                "hex": bytes.fromhex(read["hex"])[start:start + r["size"]].hex(),
+                "hex": read["data"][start:start + r["size"]].hex(),
                 "start_ns": read["start_ns"],
                 "end_ns": read["end_ns"],
             })
-        return {"regions": result, "transactions": len(reads), "atomic": False, "clock": "host_monotonic"}
+        return {"regions": result, "transactions": transactions, "atomic": bool(atomic_halt), "clock": "host_monotonic"}
 
-    def dump_memory(self, address: int, size: int, path: str):
+    def dump_memory(self, address: int, size: int, path: str, atomic_halt: bool = False):
+        if type(atomic_halt) is not bool:
+            raise InputError("atomic_halt must be boolean")
         memory_range(address, size, 16 * 1024 * 1024)
         p = Path(path).expanduser().resolve()
         if p.exists() or Path(str(p) + ".meta.json").exists() or not p.parent.is_dir():
@@ -621,15 +728,17 @@ class Workbench:
             "size": size,
             "bytes_read": 0,
             "complete": False,
+            "atomic": bool(atomic_halt),
             "clock": "host_monotonic_ns",
             "start_ns": time.monotonic_ns(),
         }
         try:
-            with p.open("xb") as stream:
-                for offset in range(0, size, 4096):
-                    raw = bytes.fromhex(self.read_memory(address + offset, min(4096, size - offset))["hex"])
-                    stream.write(raw)
-                    result["bytes_read"] += len(raw)
+            with self._with_optional_halt(atomic_halt):
+                with p.open("xb") as stream:
+                    for offset in range(0, size, 4096):
+                        raw = bytes.fromhex(self.read_memory(address + offset, min(4096, size - offset))["hex"])
+                        stream.write(raw)
+                        result["bytes_read"] += len(raw)
             result["complete"] = True
         finally:
             result.update(end_ns=time.monotonic_ns(), output=file_info(p) if p.is_file() else None)
@@ -1124,9 +1233,10 @@ class Workbench:
     def program(
         self,
         path: str,
-        allowed_ranges: list[dict],
+        allowed_ranges: list[dict] | None = None,
         base_address: int | None = None,
         preserve_ranges: list[dict] | None = None,
+        preserve_backup_dir: str | None = None,
         reset_before: bool = True,
         reset_after: bool = False,
         expected_sha256: str | None = None,
@@ -1138,6 +1248,7 @@ class Workbench:
             "base_address": base_address,
             "allowed_ranges": allowed_ranges,
             "preserve_ranges": preserve_ranges,
+            "preserve_backup_dir": preserve_backup_dir,
             "reset_before": reset_before,
             "reset_after": reset_after,
         }
@@ -1212,6 +1323,31 @@ class Workbench:
         self.cancel.set()
         return {"stop_requested": True, "hardware_writes_cancelled": False}
 
+    @staticmethod
+    def _format_device_mismatch_error(fit):
+        details = "; ".join(fit["issues"])
+        recs = fit.get("recommended_devices") or []
+        if recs:
+            hints = ", ".join(
+                f"{r['name']} (Flash {r['flash_size'] // 1024} KiB, RAM {r['ram_size'] // 1024} KiB)"
+                for r in recs[:5]
+            )
+            return f"Selected device mismatch: {details}. Matching variants in J-Link DB: {hints}"
+        return f"Selected device mismatch: {details}"
+
+    @staticmethod
+    def _supports_flash_progress(probe):
+        fn = getattr(probe, "flash_file", None)
+        if not callable(fn):
+            return False
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return False
+        return "on_progress" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+
     def _program(
         self,
         path: str,
@@ -1220,6 +1356,7 @@ class Workbench:
         reset_after: bool = False,
         expected_sha256: str | None = None,
         preserve_ranges: list[dict] | None = None,
+        preserve_backup_dir: str | None = None,
         reset_before: bool = True,
     ):
         probe = self.require_probe()
@@ -1227,13 +1364,19 @@ class Workbench:
             raise InputError("Stop RTT explicitly before programming")
         if type(reset_after) is not bool or type(reset_before) is not bool:
             raise InputError("reset_before and reset_after must be boolean")
-        if not isinstance(allowed_ranges, list) or not allowed_ranges:
-            raise InputError("Explicit allowed_ranges required for programming")
-        validate_ranges(allowed_ranges, 64 * 1024 * 1024, "allowed_ranges")
+        if allowed_ranges is not None:
+            validate_ranges(allowed_ranges, 64 * 1024 * 1024, "allowed_ranges")
         if preserve_ranges is not None:
-            validate_ranges(preserve_ranges, 4096, "preserve_ranges", allow_empty=True)
-            if len(preserve_ranges) > 16 or sum(r["size"] for r in preserve_ranges) > 4096:
-                raise InputError("preserve_ranges allows up to 16 regions and 4096 bytes total")
+            validate_ranges(preserve_ranges, 16 * 1024 * 1024, "preserve_ranges", allow_empty=True)
+            if len(preserve_ranges) > 64 or sum(r["size"] for r in preserve_ranges) > 16 * 1024 * 1024:
+                raise InputError("preserve_ranges allows up to 64 regions and 16 MiB total")
+        backup_root = None
+        if preserve_backup_dir is not None:
+            if not isinstance(preserve_backup_dir, str) or not preserve_backup_dir.strip():
+                raise InputError("preserve_backup_dir must be a non-empty directory path")
+            backup_root = Path(preserve_backup_dir).expanduser().resolve()
+            if backup_root.exists() and not backup_root.is_dir():
+                raise InputError("preserve_backup_dir exists and is not a directory")
         snapshot = self.directory / (uuid.uuid4().hex + Path(path).suffix)
         raw = Path(path).read_bytes()
         if len(raw) > 64 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != expected_sha256:
@@ -1242,13 +1385,42 @@ class Workbench:
             stream.write(raw)
         try:
             info, segments = images(snapshot, base_address)
-            for address, data in segments:
-                if not any(r["address"] <= address and address + len(data) <= r["address"] + r["size"] for r in allowed_ranges):
-                    raise InputError("Image exceeds authorized ranges")
+            if allowed_ranges is not None:
+                for address, data in segments:
+                    if not any(r["address"] <= address and address + len(data) <= r["address"] + r["size"] for r in allowed_ranges):
+                        raise InputError("Image exceeds authorized ranges")
+            if self.device_info is not None:
+                flash_check = [(a, len(d)) for a, d in segments]
+                if allowed_ranges:
+                    flash_check.extend((r["address"], r["size"]) for r in allowed_ranges)
+                if preserve_ranges:
+                    flash_check.extend((r["address"], r["size"]) for r in preserve_ranges)
+                ram_check = elf_file_ram_ranges(snapshot)
+                if not ram_check and self.symbols is not None:
+                    ram_check = self.symbols.ram_ranges()
+                fit = check_device_fit(
+                    self.device_info,
+                    flash_ranges=flash_check,
+                    ram_ranges=ram_check,
+                    catalog=self._device_catalog,
+                )
+                if not fit["ok"]:
+                    raise InputError(self._format_device_mismatch_error(fit))
+            planned_sectors = compute_erased_sectors(segments, self.device_info)
             if preserve_ranges:
                 for region in preserve_ranges:
-                    if any(region["address"] < a + len(d) and a < region["address"] + region["size"] for a, d in segments):
+                    r_start, r_end = region["address"], region["address"] + region["size"]
+                    if any(r_start < a + len(d) and a < r_end for a, d in segments):
                         raise InputError("Program bytes overlap a preserved range")
+                    if planned_sectors:
+                        for sec in planned_sectors:
+                            s_start, s_end = sec["address"], sec["address"] + sec["size"]
+                            if r_start < s_end and s_start < r_end:
+                                raise InputError(
+                                    f"Planned Flash erase sector 0x{s_start:08X}..0x{s_end:08X} ({sec['size']} B) "
+                                    f"overlaps preserved range 0x{r_start:08X}..0x{r_end:08X}; "
+                                    "program an image aligned outside preserved sectors"
+                                )
         except BaseException:
             with contextlib.suppress(OSError):
                 snapshot.unlink(missing_ok=True)
@@ -1259,20 +1431,83 @@ class Workbench:
                 probe.reset(halt=True)
             except Exception as exc:
                 raise RuntimeError(f"Pre-program reset-halt failed before flashing: {enrich_probe_error(probe, exc)}") from exc
-        preserved = self.read_regions(preserve_ranges)["regions"] if preserve_ranges else []
+        preserved = []
+        if preserve_ranges:
+            if backup_root is not None:
+                backup_root.mkdir(parents=True, exist_ok=True)
+            for region in preserve_ranges:
+                r_addr, r_size = region["address"], region["size"]
+                before_bytes, start_ns, end_ns, _ = self._read_chunked(r_addr, r_size)
+                digest = hashlib.sha256(before_bytes).hexdigest()
+                entry = {
+                    "address": r_addr,
+                    "size": r_size,
+                    "sha256": digest,
+                    "data": before_bytes,
+                }
+                if backup_root is not None:
+                    bpath = backup_root / f"preserve_0x{r_addr:08X}_{r_size}.bin"
+                    bpath.write_bytes(before_bytes)
+                    meta_path = Path(str(bpath) + ".meta.json")
+                    meta_path.write_text(
+                        json.dumps(
+                            {
+                                "address": r_addr,
+                                "size": r_size,
+                                "sha256": digest,
+                                "start_ns": start_ns,
+                                "end_ns": end_ns,
+                                "clock": "host_monotonic_ns",
+                                "target": self.selection,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        ),
+                        encoding="utf-8",
+                    )
+                    entry["backup_path"] = str(bpath)
+                preserved.append(entry)
         self._clear_verification(persist=True)
         clear_diagnostics(probe)
+        flash_trace = []
+        last_action = [None]
+        last_pct = [-1]
+
+        def on_progress(action, progress_string, percentage):
+            with contextlib.suppress(Exception):
+                act = action.decode("utf-8", errors="replace") if isinstance(action, (bytes, bytearray)) else str(action)
+                msg = progress_string.decode("utf-8", errors="replace") if isinstance(progress_string, (bytes, bytearray)) else str(progress_string or "")
+                pct = int(percentage)
+                if act != last_action[0] or pct in (0, 100) or abs(pct - last_pct[0]) >= 25:
+                    flash_trace.append({"action": act, "progress": msg, "percent": pct})
+                    last_action[0] = act
+                    last_pct[0] = pct
+
         try:
-            probe.flash_file(info["path"], base_address or 0)
+            if self._supports_flash_progress(probe):
+                probe.flash_file(info["path"], base_address or 0, on_progress=on_progress)
+            else:
+                probe.flash_file(info["path"], base_address or 0)
             result = self.verify_image(info["path"], base_address)
             for region in preserved:
-                if self.read_memory(region["address"], region["size"])["hex"] != region["hex"]:
-                    raise RuntimeError("Preserved range changed; inspect the Flash loader/erase geometry")
+                r_addr, r_size, expected_bytes = region["address"], region["size"], region["data"]
+                for offset in range(0, r_size, 4096):
+                    expected_chunk = expected_bytes[offset:offset + 4096]
+                    actual_hex = self.read_memory(r_addr + offset, len(expected_chunk))["hex"]
+                    if actual_hex != expected_chunk.hex():
+                        actual_bytes = bytes.fromhex(actual_hex)
+                        diff = next(i for i, b in enumerate(expected_chunk) if b != actual_bytes[i])
+                        diff_addr = r_addr + offset + diff
+                        raise RuntimeError(
+                            f"Preserved range changed at 0x{diff_addr:08X}: "
+                            f"expected 0x{expected_chunk[diff]:02X}, read 0x{actual_bytes[diff]:02X}; "
+                            "inspect the Flash loader/erase geometry"
+                        )
             if reset_after:
                 probe.reset(halt=False)
         except Exception as exc:
             raise RuntimeError(f"Programming effect may be partial: {enrich_probe_error(probe, exc)}") from exc
-        return {
+        response = {
             **result,
             "preserved_ranges_verified": len(preserved),
             "reset_before": bool(reset_before),
@@ -1280,6 +1515,15 @@ class Workbench:
             "runtime_health": "not_checked",
             "target": self.selection,
         }
+        if preserved:
+            response["preserved_ranges"] = [
+                {k: v for k, v in item.items() if k != "data"} for item in preserved
+            ]
+        if planned_sectors is not None:
+            response["planned_erase_sectors"] = planned_sectors
+        if flash_trace:
+            response["flash_trace"] = flash_trace
+        return response
 
     def _erase(self, device: str):
         if device != self.selection["device"] or self.rtt:
@@ -1342,8 +1586,8 @@ OPERATIONS = {
     "load_peripherals": "Load an explicit SVD and byte order without target I/O",
     "list_peripherals": "List named registers, bit fields and declared read safety",
     "read_peripherals": "Read named SVD registers after rejecting declared side effects; all selections validated before I/O",
-    "read_regions": "Read up to 16 regions, 4096 bytes total, merging only overlapping/adjacent ranges",
-    "dump_memory": "Save a bounded large RAM/Flash range to a new file with a completion manifest",
+    "read_regions": "Read up to 64 regions, 64 KiB total, merging adjacent/overlapping spans with optional atomic_halt",
+    "dump_memory": "Save a bounded large RAM/Flash range to a new file with completion manifest and optional atomic_halt",
     "write_regions": "Authorized ordered non-atomic batch writes with mandatory readback",
     "set_speed": "Set an explicit SDK debug clock after stopping RTT; no performance guarantee",
     "write_memory": "Authorized RAM/MMIO write with old-value guard and mandatory readback; side effects remain caller responsibility",

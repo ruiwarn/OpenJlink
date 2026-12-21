@@ -135,6 +135,35 @@ def elf_section_segments(elf):
     return _merge_segments(pairs)
 
 
+def elf_ram_ranges(elf):
+    spans = []
+    for sec in elf.iter_sections():
+        flags = int(sec["sh_flags"])
+        size = int(sec["sh_size"])
+        if not (flags & 2) or not (flags & 1) or size == 0:
+            continue
+        start = int(sec["sh_addr"])
+        end = start + size
+        spans.append((start, end))
+    if not spans:
+        return []
+    spans.sort()
+    merged = [list(spans[0])]
+    for start, end in spans[1:]:
+        if start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [(start, end - start) for start, end in merged]
+
+
+def elf_file_ram_ranges(path):
+    raw = Path(path).read_bytes()
+    if not raw.startswith(b"\x7fELF"):
+        return []
+    return elf_ram_ranges(ELFFile(io.BytesIO(raw)))
+
+
 def _segments_cover(verified_segments, req_addr, req_data):
     pos = req_addr
     end = req_addr + len(req_data)
@@ -490,6 +519,12 @@ class Symbols:
 
     def memory_map(self):
         return [{"name": s.name, "address": int(s["sh_addr"]), "size": int(s["sh_size"]), "type": s["sh_type"]} for s in self.elf.iter_sections() if s["sh_flags"] & 2]
+
+    def flash_ranges(self):
+        return [(addr, len(data)) for addr, data in elf_section_segments(self.elf)]
+
+    def ram_ranges(self):
+        return elf_ram_ranges(self.elf)
 
     def location(self, address):
         self.current()

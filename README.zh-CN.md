@@ -12,14 +12,14 @@
 
 把下面这段话复制给你的编程 AI：
 
-> 请从 https://github.com/ruiwarn/OpenJlink 为当前用户安装或升级到 OpenJlink v0.2.1，包括可复用的 AI Skill 和全局 CLI。先阅读本 README，并遵守当前环境的安装规则。
+> 请从 https://github.com/ruiwarn/OpenJlink 为当前用户安装或升级到 OpenJlink v0.2.2，包括可复用的 AI Skill 和全局 CLI。先阅读本 README，并遵守当前环境的安装规则。
 >
 > 1. 检测操作系统、CPU 架构、真实用户主目录以及本机已安装的 AI 宿主。同步更新本机已存在的所有 openjlink Skill 目录，并确保当前宿主文档规定的用户级 Skill 目录已就位（尊重已有软链接与配置位置，避免制造重复冲突副本）。宿主不支持 Skill 时，仍安装或升级 CLI 并明确说明限制。保持工程文件和其他 Skill 不变。
 > 2. 复用已经安装且兼容的工具。如果缺少 uv，下载并检查下方官方 uv 0.12.16 安装器，再安装到当前用户环境。复用合适的 Python 3.10+；没有时安装由 uv 管理的 Python 3.13.5。依赖与工程、系统 Python 包隔离，安装后刷新命令查找路径。
-> 3. 从下方发布链接将 v0.2.1 wheel 和源码 ZIP 下载到用户下载/缓存目录，核对 SHA-256。先解压到临时位置，再将 ZIP 中 OpenJlink 目录的内容安装到 openjlink Skill 目录，确保 SKILL.md 就在该目录下，包含 agents、references、scripts 和许可文件。更新前保留用户有意修改的本地配置。
+> 3. 从下方发布链接将 v0.2.2 wheel 和源码 ZIP 下载到用户下载/缓存目录，核对 SHA-256。先解压到临时位置，再将 ZIP 中 OpenJlink 目录的内容安装到 openjlink Skill 目录，确保 SKILL.md 就在该目录下，包含 agents、references、scripts 和许可文件。更新前保留用户有意修改的本地配置。
 > 4. 按下方命令使用 uv tool install 安装或升级已校验的本地 wheel 和 modbus 扩展；这条路径不需要 Git。让命令目录进入持久用户 PATH；需要时运行 uv tool update-shell，并刷新当前进程或打开新终端。只建立私有虚拟环境不算完成全局安装。
 > 5. 通过 `openjlink inspect-environment` 检查用户安装的官方 SEGGER J-Link Software Pack，记录自动解析出的 SDK 动态库、器件库、版本和架构。如果硬件使用需要它且尚未安装，引导使用 SEGGER 官方下载页；遇到必须由用户确认的许可、管理员交互或环境限制时，停在该步骤并说明情况。不要猜通用 SDK 版本，不要更换 USB 驱动，也不要操作目标板来证明安装成功。可以完成 CLI/Skill 安装并单列硬件环境待处理。
-> 6. 在无关目录、新终端、不激活虚拟环境的情况下，验证 `openjlink --version`、`--help`、`schema`、`inspect-environment` 和 `queue-status`。版本应为 0.2.1，清单应包含 58 项操作。在同一 session 中测试 `ping` 与 `device_status`，全程不连接目标。确认宿主能够发现 Skill；需要时刷新或重启宿主，否则报告发现状态待确认。报告安装路径、实际版本、验证结果和未完成步骤。下载或安装失败时停止，不要报告成功。
+> 6. 在无关目录、新终端、不激活虚拟环境的情况下，验证 `openjlink --version`、`--help`、`schema`、`inspect-environment` 和 `queue-status`。版本应为 0.2.2，清单应包含 59 项操作。在同一 session 中测试 `ping` 与 `device_status`，全程不连接目标。确认宿主能够发现 Skill；需要时刷新或重启宿主，否则报告发现状态待确认。报告安装路径、实际版本、验证结果和未完成步骤。下载或安装失败时停止，不要报告成功。
 
 常见用户级目录如下；`~` 表示 Windows、Linux 或 macOS 中当前用户的真实主目录：
 
@@ -41,7 +41,7 @@
 
 ```text
 uv python install 3.13.5
-uv tool install --upgrade --python 3.13.5 "./openjlink-0.2.1-py3-none-any.whl[modbus]"
+uv tool install --upgrade --python 3.13.5 "./openjlink-0.2.2-py3-none-any.whl[modbus]"
 uv tool update-shell
 openjlink --version
 openjlink --help
@@ -57,7 +57,7 @@ openjlink schema
 已安装 uv 时，通过独立工具环境安装或升级用户级全局命令：
 
 ```text
-uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.1"
+uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.2"
 openjlink --version
 openjlink --help
 openjlink schema
@@ -80,6 +80,7 @@ python scripts/run.py --help
 
 ```text
 openjlink inspect-environment --compact
+openjlink inspect-device --device Cortex-M4 --compact
 openjlink discover-probes
 openjlink queue-status
 openjlink inspect-image --path build/app.bin --base-address 0x08000000
@@ -117,7 +118,7 @@ openjlink --state-dir .openjlink-state session
 
 | 开发场景 | 操作 |
 |---|---|
-| 连不上、查看探针并发排队、核对主机 SDK | inspect-environment、discover-probes、queue-status、connect、probe-info |
+| 连不上、查看探针并发排队、核对主机 SDK 与器件库 | inspect-environment、inspect-device、discover-probes、queue-status、connect、probe-info |
 | 编译、防看门狗烧录、复位、擦除与程序核对 | run-build、inspect-image、program、reset、erase、start-job、job-status、wait-job、verify-image、check-heartbeat |
 | 查看 RAM、Flash、缓冲和配置 | read-memory、read-regions、dump-memory、write-memory、write-regions |
 | 全局变量、结构体/匿名联合体、typedef 布局与数组定位 | load-symbols、search-symbols、type-info、read-variable、read-variables、write-variable、write-variables、symbolize |
@@ -128,7 +129,7 @@ openjlink --state-dir .openjlink-state session
 | RTOS 线程与运行事件 | gdb-server-arguments、gdb-inspect、decode-systemview、analyze-events |
 | 串口、RS485 与协议回归 | serial-ports、serial-exchange、modbus、run-build |
 
-全部 58 项操作及真实签名以 `openjlink schema` 为准。更多流程见 [工程使用](references/setup.md)、[应用场景](references/scenarios.md)、[调试](references/debugging.md)、[采集](references/capture.md)、[RTOS](references/rtos.md) 和 [协议](references/protocol.md)。
+全部 59 项操作及真实签名以 `openjlink schema` 为准。更多流程见 [工程使用](references/setup.md)、[应用场景](references/scenarios.md)、[调试](references/debugging.md)、[采集](references/capture.md)、[RTOS](references/rtos.md) 和 [协议](references/protocol.md)。
 
 ## 结果与限制
 
