@@ -1,0 +1,23 @@
+.github/workflows/checks.yml
+  s_cf01f72272f9e6::t_205096f983bd3d 63
+references/debugging.md
+  s_cf01f72272f9e6::t_5202251b6978d0 9,11-13,17,31
+tests/test_interfaces.py
+  s_cf01f72272f9e6::t_11f60bbdef89eb 267,281
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.0",
+  "base_commit_sha": "a12bb1171022bb70b451b3c147ec86916b254ef8",
+  "prompts": {},
+  "sessions": {
+    "s_cf01f72272f9e6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2966b-ad10-7d52-b294-ba1a452ff925",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "cloudcli <cloudli@mail.com>"
+    }
+  }
+}
