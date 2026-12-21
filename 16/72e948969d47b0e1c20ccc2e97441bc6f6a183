@@ -1,0 +1,21 @@
+references/debugging.md
+  s_cf01f72272f9e6::t_ce9b18db1c0cb7 13
+scripts/openjlink/common.py
+  s_cf01f72272f9e6::t_52f90c163e8147 99-102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.0",
+  "base_commit_sha": "1672e948969d47b0e1c20ccc2e97441bc6f6a183",
+  "prompts": {},
+  "sessions": {
+    "s_cf01f72272f9e6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2966b-ad10-7d52-b294-ba1a452ff925",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "cloudcli <cloudli@mail.com>"
+    }
+  }
+}
