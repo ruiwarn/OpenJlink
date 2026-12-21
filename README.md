@@ -34,8 +34,8 @@ Pinned release assets:
 
 | Asset | SHA-256 |
 |---|---|
-| [CLI wheel](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.2/openjlink-0.2.2-py3-none-any.whl) | `408be42a7f0ce0d3e758a03d66947f62f5a2f342f427488b006c670686a4f770` |
-| [Skill/source ZIP](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.2/OpenJlink_0.2.2.zip) | `b8cf5338198f55984044fa1d053181ce5b4e0bb68997a54230311b4cae4567c1` |
+| [CLI wheel](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.3/openjlink-0.2.3-py3-none-any.whl) | `bbe3d9664b48e7018e8499a42575c95f71a4e201a93273eefd7b5e390b3e59db` |
+| [Skill/source ZIP](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.3/OpenJlink_0.2.3.zip) | `b821afcb8382f2222277da611b76b4699b9b779c13567222cfba8c72974b25d6` |
 
 Run this baseline from the download/cache directory containing the verified wheel. Install Python only when needed; if reusing an existing interpreter, supply its actual path to `--python` instead:
 
