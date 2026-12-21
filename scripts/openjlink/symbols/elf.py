@@ -28,8 +28,10 @@ def images(path, base_address=None):
     result = []
     if raw.startswith(b"\x7fELF"):
         elf = ELFFile(io.BytesIO(raw))
-        result = [(int(s["p_paddr"]), s.data()) for s in elf.iter_segments()
-                  if s["p_type"] == "PT_LOAD" and s["p_filesz"]]
+        result = elf_section_segments(elf)
+        if not result:
+            result = [(int(s["p_paddr"]), s.data()) for s in elf.iter_segments()
+                      if s["p_type"] == "PT_LOAD" and s["p_filesz"]]
     elif Path(path).suffix.lower() in (".hex", ".ihex"):
         upper, end, cells = 0, False, {}
         for line in raw.decode("ascii").splitlines():

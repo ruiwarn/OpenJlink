@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from openjlink import __version__
@@ -31,6 +32,7 @@ from openjlink.common import (
     write_json,
 )
 from openjlink.hardware.probe import (
+    check_probe_link,
     clear_diagnostics,
     discover_device_databases,
     discover_host_tools,
@@ -38,6 +40,7 @@ from openjlink.hardware.probe import (
     identity,
     inventory,
     new_probe,
+    probe_halted,
     resolve_dll_path,
 )
 from openjlink.symbols.elf import Symbols, clip_segments, images, validate_ranges
@@ -101,6 +104,12 @@ class Workbench:
             self.db_lock = threading.Lock()
             self.db = sqlite3.connect(self.directory / "jobs.sqlite3", check_same_thread=False)
             self.db.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, digest TEXT, state TEXT, result TEXT)")
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS verifications ("
+                "serial INTEGER NOT NULL, device TEXT NOT NULL, "
+                "segments BLOB NOT NULL, sha256 TEXT NOT NULL, updated_at REAL NOT NULL, "
+                "PRIMARY KEY (serial, device))"
+            )
             self.db.execute("UPDATE jobs SET state='unknown' WHERE state IN ('accepted','running')")
             self.db.commit()
             self.executor = ThreadPoolExecutor(max_workers=1)
@@ -120,6 +129,7 @@ class Workbench:
         self.peripherals = None
         self.verified = None
         self._verified_segments = None
+        self._verification_source = None
         self.rtt = False
         self.quarantine = False
         self.breakpoints = set()
@@ -244,9 +254,9 @@ class Workbench:
             self.probe = probe
             self.selection = requested
             self.last_wait_ms = self.probe_lock.waited_ms
-            self.verified = None
-            self._verified_segments = None
+            self._clear_verification(persist=False)
             self.quarantine = False
+            self._restore_verification()
             return {
                 **self.device_status(),
                 "waited_ms": self.probe_lock.waited_ms,
@@ -298,29 +308,143 @@ class Workbench:
                 self.probe = None
                 self.selection = None
                 self.rtt = False
-                self.verified = None
-                self._verified_segments = None
+                self._clear_verification(persist=False)
                 self.breakpoints.clear()
                 if self.probe_lock:
                     self.probe_lock.close()
                     self.probe_lock = None
         return {"disconnected": True, "reset_requested": False, "resume_requested": False}
 
-    def load_symbols(self, path: str):
+    def _pack_segments(self, segments):
+        return b"".join(struct.pack("<II", address, len(data)) + data for address, data in segments)
+
+    def _unpack_segments(self, packed):
+        segments = []
+        offset = 0
+        total = len(packed)
+        while offset < total:
+            if offset + 8 > total:
+                return None
+            address, size = struct.unpack_from("<II", packed, offset)
+            offset += 8
+            if offset + size > total:
+                return None
+            segments.append((address, packed[offset:offset + size]))
+            offset += size
+        return segments
+
+    def _clear_verification(self, persist=False):
+        self.verified = None
+        self._verified_segments = None
+        self._verification_source = None
+        if persist and self.selection:
+            with self.db_lock:
+                self.db.execute(
+                    "DELETE FROM verifications WHERE serial=? AND device=?",
+                    (self.selection["serial"], self.selection["device"]),
+                )
+                self.db.commit()
+
+    def _save_verified_segments(self, segments):
+        if not self.selection:
+            return
+        packed = self._pack_segments(segments)
+        digest = hashlib.sha256(packed).hexdigest()
+        blob = zlib.compress(packed, 6)
+        with self.db_lock:
+            self.db.execute(
+                "INSERT INTO verifications (serial, device, segments, sha256, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(serial, device) DO UPDATE SET "
+                "segments=excluded.segments, sha256=excluded.sha256, updated_at=excluded.updated_at",
+                (self.selection["serial"], self.selection["device"], blob, digest, time.time()),
+            )
+            self.db.commit()
+
+    def _load_persisted_segments(self, serial, device):
+        with self.db_lock:
+            row = self.db.execute(
+                "SELECT segments, sha256 FROM verifications WHERE serial=? AND device=?",
+                (serial, device),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            packed = zlib.decompress(row[0])
+        except zlib.error:
+            return None
+        if hashlib.sha256(packed).hexdigest() != row[1]:
+            return None
+        return self._unpack_segments(packed)
+
+    def _anchors_match(self, segments):
+        if not segments:
+            return False
+        for address, data in segments:
+            length = len(data)
+            if length <= 48:
+                slices = [(address, data)]
+            else:
+                mid = (length // 2) - 8
+                slices = [
+                    (address, data[:16]),
+                    (address + mid, data[mid:mid + 16]),
+                    (address + length - 16, data[-16:]),
+                ]
+            for anchor_address, anchor_data in slices:
+                if self.read_memory(anchor_address, len(anchor_data))["hex"] != anchor_data.hex():
+                    return False
+        return True
+
+    def _restore_verification(self):
+        if not self.probe or not self.selection or self.quarantine:
+            return
+        segments = self._load_persisted_segments(self.selection["serial"], self.selection["device"])
+        if not segments:
+            return
+        try:
+            matched = self._anchors_match(segments)
+        except Exception:
+            matched = False
+        if not matched:
+            self._clear_verification(persist=True)
+            return
+        self._verified_segments = segments
+        self._verification_source = "restored_state_dir"
+        if self.symbols and self.symbols.matches_verified_segments(segments):
+            self.verified = self.symbols.info["sha256"]
+
+    def load_symbols(self, path: str, verify: bool = False, halt_during_verify: bool = False):
+        if type(verify) is not bool or type(halt_during_verify) is not bool:
+            raise InputError("verify and halt_during_verify must be boolean")
         self.symbols = Symbols(path)
+        if verify:
+            self.verify_image(path, halt_during_verify=halt_during_verify)
         if self._verified_segments and self.symbols.matches_verified_segments(self._verified_segments):
             self.verified = self.symbols.info["sha256"]
             match = "verified"
+            reason = None
         else:
             self.verified = None
             match = "unverified"
-        return {
+            if self.probe is None:
+                reason = "not_connected"
+            elif not self._verified_segments:
+                reason = "no_verified_image"
+            else:
+                reason = "segment_mismatch"
+        result = {
             "source": self.symbols.info,
             "generation": self.symbols.info["sha256"],
             "variables": len(self.symbols.variables),
             "firmware_match": match,
             "symbols_verified": self.verified is not None,
         }
+        if self.verified is not None and self._verification_source:
+            result["verification_source"] = self._verification_source
+        if reason is not None:
+            result["verification_reason"] = reason
+        return result
 
     def search_symbols(self, query: str = "", limit: int = 30):
         integer(limit, 1, 1000)
@@ -401,7 +525,7 @@ class Workbench:
         if self.rtt:
             raise InputError("Stop RTT explicitly before halting CPU")
         probe = self.require_probe()
-        was_halted = bool(probe.halted())
+        was_halted = probe_halted(probe)
         if not was_halted:
             probe.halt()
         try:
@@ -414,7 +538,7 @@ class Workbench:
         detail = enrich_probe_error(probe, exc)
         speed = self.selection.get("speed_khz") if self.selection else None
         try:
-            halted = bool(probe.halted())
+            halted = probe_halted(probe)
         except Exception:
             halted = "unknown"
         raise RuntimeError(
@@ -427,7 +551,9 @@ class Workbench:
         probe = self.require_probe()
         clear_diagnostics(probe)
         try:
-            return timed_read(probe, address, size)
+            result = timed_read(probe, address, size)
+            check_probe_link(probe)
+            return result
         except InputError:
             raise
         except Exception as exc:
@@ -572,8 +698,7 @@ class Workbench:
                 address < seg_addr + len(seg_data) and seg_addr < address + len(data)
                 for seg_addr, seg_data in self._verified_segments
             ):
-                self._verified_segments = None
-                self.verified = None
+                self._clear_verification(persist=True)
             try:
                 written = probe.memory_write8(address, list(data))
                 if written != len(data):
@@ -733,17 +858,38 @@ class Workbench:
         info, segments = images(path, base_address)
         if ranges is not None:
             segments = clip_segments(segments, ranges)
+        probe = self.require_probe()
         with self._with_optional_halt(halt_during_verify):
             for address, data in segments:
                 for offset in range(0, len(data), 4096):
                     expected = data[offset:offset + 4096]
-                    if self.read_memory(address + offset, len(expected))["hex"] != expected.hex():
-                        self.verified = None
-                        self._verified_segments = None
-                        raise InputError(f"Image verification mismatch at 0x{address + offset:08X}")
+                    actual = self.read_memory(address + offset, len(expected))["hex"]
+                    if actual != expected.hex():
+                        actual_bytes = bytes.fromhex(actual)
+                        difference = next(i for i, value in enumerate(expected) if value != actual_bytes[i])
+                        mismatch_address = address + offset + difference
+                        if not halt_during_verify and not probe_halted(probe):
+                            check_len = min(16, len(expected) - difference)
+                            recheck = self.read_memory(mismatch_address, check_len)["hex"]
+                            if recheck == expected[difference:difference + check_len].hex():
+                                self._clear_verification(persist=False)
+                                raise RuntimeError(
+                                    f"Unstable readback at 0x{mismatch_address:08X} while target is running "
+                                    f"(initial 0x{actual_bytes[difference]:02X}, re-read matched expected 0x{expected[difference]:02X}); "
+                                    "retry with halt_during_verify=true or lower speed_khz"
+                                )
+                        self._clear_verification(persist=True)
+                        raise InputError(
+                            f"Image verification mismatch at 0x{mismatch_address:08X}: "
+                            f"expected 0x{expected[difference]:02X}, read 0x{actual_bytes[difference]:02X}"
+                        )
         self._verified_segments = list(segments)
+        self._verification_source = "session"
+        self._save_verified_segments(segments)
         if self.symbols and ((ranges is None and info["sha256"] == self.symbols.info["sha256"]) or self.symbols.matches_verified_segments(segments)):
             self.verified = self.symbols.info["sha256"]
+        else:
+            self.verified = None
         result = {
             "verified": True,
             "source": info,
@@ -775,7 +921,7 @@ class Workbench:
 
     def core_registers(self):
         probe = self.require_probe()
-        if not probe.halted():
+        if not probe_halted(probe):
             raise InputError("Halt explicitly before a core-register snapshot")
         return {probe.register_name(i).lower(): int(probe.register_read(i)) for i in probe.register_list()}
 
@@ -786,7 +932,7 @@ class Workbench:
             raise InputError("Stop RTT explicitly before changing CPU execution")
         if action not in ("halt", "resume", "step"):
             raise InputError("Use halt, resume or step")
-        if action == "step" and not probe.halted():
+        if action == "step" and not probe_halted(probe):
             raise InputError("Halt before stepping")
         clear_diagnostics(probe)
         try:
@@ -796,14 +942,14 @@ class Workbench:
             if detail != str(exc):
                 raise RuntimeError(detail) from exc
             raise
-        return {"action": action, "halted": bool(probe.halted())}
+        return {"action": action, "halted": probe_halted(probe)}
 
     def breakpoint(self, action: str, address: int | None = None, handle: int | None = None, confirm: bool = False):
         if action == "list":
             return {"owned_handles": sorted(self.breakpoints)}
         approval(confirm)
         probe = self.require_probe()
-        if not probe.halted():
+        if not probe_halted(probe):
             raise InputError("Halt explicitly before changing breakpoints")
         if action == "set":
             integer(address)
@@ -965,6 +1111,8 @@ class Workbench:
         state = status["state"]
         payload = status.get("result") if isinstance(status.get("result"), dict) else {}
         if state == "completed":
+            if existing and operation == "program" and self._verified_segments is None:
+                self._restore_verification()
             out = {**payload, "job_id": job_id}
             if existing:
                 out["reused"] = True
@@ -1112,8 +1260,7 @@ class Workbench:
             except Exception as exc:
                 raise RuntimeError(f"Pre-program reset-halt failed before flashing: {enrich_probe_error(probe, exc)}") from exc
         preserved = self.read_regions(preserve_ranges)["regions"] if preserve_ranges else []
-        self.verified = None
-        self._verified_segments = None
+        self._clear_verification(persist=True)
         clear_diagnostics(probe)
         try:
             probe.flash_file(info["path"], base_address or 0)
@@ -1137,8 +1284,7 @@ class Workbench:
     def _erase(self, device: str):
         if device != self.selection["device"] or self.rtt:
             raise InputError("Exact connected device required; stop RTT first")
-        self.verified = None
-        self._verified_segments = None
+        self._clear_verification(persist=True)
         probe = self.require_probe()
         clear_diagnostics(probe)
         try:
@@ -1162,7 +1308,7 @@ class Workbench:
             if detail != str(exc):
                 raise RuntimeError(detail) from exc
             raise
-        return {"reset": True, "halted": bool(self.probe.halted()), "runtime_health": "not_checked"}
+        return {"reset": True, "halted": probe_halted(probe), "runtime_health": "not_checked"}
 
     def _capture(
         self,

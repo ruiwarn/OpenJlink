@@ -276,8 +276,6 @@ def main(argv=None):
         )
         try:
             if args.mode != "session":
-                if conn_symbols is not None:
-                    workbench.load_symbols(conn_symbols)
                 if conn_device is not None:
                     workbench.connect(
                         serial=getattr(args, "_conn_serial", None),
@@ -289,6 +287,8 @@ def main(argv=None):
                         wait_timeout_s=args.wait_timeout,
                         queue_limit=args.queue_limit,
                     )
+                if conn_symbols is not None:
+                    workbench.load_symbols(conn_symbols)
                 result = call(workbench, args.operation, values)
                 failed = isinstance(result, dict) and result.get("ok") is False
                 if args.compact:

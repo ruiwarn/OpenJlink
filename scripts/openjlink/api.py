@@ -46,6 +46,7 @@ STATELESS = {
 }
 NEEDS_PROBE = {
     "probe_info",
+    "load_symbols",
     "read_memory",
     "read_peripherals",
     "read_regions",

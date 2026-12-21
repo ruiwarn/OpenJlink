@@ -12,14 +12,14 @@
 
 把下面这段话复制给你的编程 AI：
 
-> 请从 https://github.com/ruiwarn/OpenJlink 为当前用户安装或升级到 OpenJlink v0.2.0，包括可复用的 AI Skill 和全局 CLI。先阅读本 README，并遵守当前环境的安装规则。
+> 请从 https://github.com/ruiwarn/OpenJlink 为当前用户安装或升级到 OpenJlink v0.2.1，包括可复用的 AI Skill 和全局 CLI。先阅读本 README，并遵守当前环境的安装规则。
 >
 > 1. 检测操作系统、CPU 架构、真实用户主目录以及本机已安装的 AI 宿主。同步更新本机已存在的所有 openjlink Skill 目录，并确保当前宿主文档规定的用户级 Skill 目录已就位（尊重已有软链接与配置位置，避免制造重复冲突副本）。宿主不支持 Skill 时，仍安装或升级 CLI 并明确说明限制。保持工程文件和其他 Skill 不变。
 > 2. 复用已经安装且兼容的工具。如果缺少 uv，下载并检查下方官方 uv 0.12.16 安装器，再安装到当前用户环境。复用合适的 Python 3.10+；没有时安装由 uv 管理的 Python 3.13.5。依赖与工程、系统 Python 包隔离，安装后刷新命令查找路径。
-> 3. 从下方发布链接将 v0.2.0 wheel 和源码 ZIP 下载到用户下载/缓存目录，核对 SHA-256。先解压到临时位置，再将 ZIP 中 OpenJlink 目录的内容安装到 openjlink Skill 目录，确保 SKILL.md 就在该目录下，包含 agents、references、scripts 和许可文件。更新前保留用户有意修改的本地配置。
+> 3. 从下方发布链接将 v0.2.1 wheel 和源码 ZIP 下载到用户下载/缓存目录，核对 SHA-256。先解压到临时位置，再将 ZIP 中 OpenJlink 目录的内容安装到 openjlink Skill 目录，确保 SKILL.md 就在该目录下，包含 agents、references、scripts 和许可文件。更新前保留用户有意修改的本地配置。
 > 4. 按下方命令使用 uv tool install 安装或升级已校验的本地 wheel 和 modbus 扩展；这条路径不需要 Git。让命令目录进入持久用户 PATH；需要时运行 uv tool update-shell，并刷新当前进程或打开新终端。只建立私有虚拟环境不算完成全局安装。
 > 5. 通过 `openjlink inspect-environment` 检查用户安装的官方 SEGGER J-Link Software Pack，记录自动解析出的 SDK 动态库、器件库、版本和架构。如果硬件使用需要它且尚未安装，引导使用 SEGGER 官方下载页；遇到必须由用户确认的许可、管理员交互或环境限制时，停在该步骤并说明情况。不要猜通用 SDK 版本，不要更换 USB 驱动，也不要操作目标板来证明安装成功。可以完成 CLI/Skill 安装并单列硬件环境待处理。
-> 6. 在无关目录、新终端、不激活虚拟环境的情况下，验证 `openjlink --version`、`--help`、`schema`、`inspect-environment` 和 `queue-status`。版本应为 0.2.0，清单应包含 58 项操作。在同一 session 中测试 `ping` 与 `device_status`，全程不连接目标。确认宿主能够发现 Skill；需要时刷新或重启宿主，否则报告发现状态待确认。报告安装路径、实际版本、验证结果和未完成步骤。下载或安装失败时停止，不要报告成功。
+> 6. 在无关目录、新终端、不激活虚拟环境的情况下，验证 `openjlink --version`、`--help`、`schema`、`inspect-environment` 和 `queue-status`。版本应为 0.2.1，清单应包含 58 项操作。在同一 session 中测试 `ping` 与 `device_status`，全程不连接目标。确认宿主能够发现 Skill；需要时刷新或重启宿主，否则报告发现状态待确认。报告安装路径、实际版本、验证结果和未完成步骤。下载或安装失败时停止，不要报告成功。
 
 常见用户级目录如下；`~` 表示 Windows、Linux 或 macOS 中当前用户的真实主目录：
 
@@ -34,14 +34,14 @@
 
 | 文件 | SHA-256 |
 |---|---|
-| [CLI wheel](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.0/openjlink-0.2.0-py3-none-any.whl) | `ae6e124038be2ee071171a8d3c9db7131d8aac76eb6b358e27e13ef0a524d7ec` |
-| [Skill/源码 ZIP](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.0/OpenJlink_0.2.0.zip) | `901a8f17c8892cd4ae1e0f29ae0cda815aa79f50c627eb6c371d9af5d1ceec46` |
+| [CLI wheel](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.1/openjlink-0.2.1-py3-none-any.whl) | 见 v0.2.1 发布页 `openjlink-verification.json` |
+| [Skill/源码 ZIP](https://github.com/ruiwarn/OpenJlink/releases/download/v0.2.1/OpenJlink_0.2.1.zip) | 见 v0.2.1 发布页 `openjlink-verification.json` |
 
 在存放已校验 wheel 的下载/缓存目录中运行以下基准命令。仅在需要时补装 Python；复用已有解释器时，将 `--python` 参数换成它的实际路径：
 
 ```text
 uv python install 3.13.5
-uv tool install --upgrade --python 3.13.5 "./openjlink-0.2.0-py3-none-any.whl[modbus]"
+uv tool install --upgrade --python 3.13.5 "./openjlink-0.2.1-py3-none-any.whl[modbus]"
 uv tool update-shell
 openjlink --version
 openjlink --help
@@ -57,7 +57,7 @@ openjlink schema
 已安装 uv 时，通过独立工具环境安装或升级用户级全局命令：
 
 ```text
-uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.0"
+uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.1"
 openjlink --version
 openjlink --help
 openjlink schema

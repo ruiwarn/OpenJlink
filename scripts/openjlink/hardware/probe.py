@@ -360,8 +360,28 @@ def inventory(dll_path=None):
         probe.close()
 
 
+def probe_halted(probe):
+    dll = getattr(probe, "_dll", None)
+    is_halted = getattr(dll, "JLINKARM_IsHalted", None)
+    if callable(is_halted):
+        raw = int(is_halted())
+        if raw == 0:
+            return False
+        if raw == 1:
+            return True
+        raise RuntimeError(enrich_probe_error(probe, RuntimeError(f"J-Link target status error (JLINKARM_IsHalted={raw})")))
+    return bool(probe.halted())
+
+
+def check_probe_link(probe):
+    dll = getattr(probe, "_dll", None)
+    is_halted = getattr(dll, "JLINKARM_IsHalted", None)
+    if callable(is_halted):
+        probe_halted(probe)
+
+
 def identity(probe):
     return {"product": probe.product_name, "hardware": probe.hardware_version,
             "firmware": probe.firmware_version, "core": probe.core_name(),
-            "voltage_mv": int(probe.hardware_status.VTarget), "halted": bool(probe.halted()),
+            "voltage_mv": int(probe.hardware_status.VTarget), "halted": probe_halted(probe),
             "capabilities": int(probe.capabilities)}

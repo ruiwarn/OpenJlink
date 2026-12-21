@@ -67,6 +67,10 @@ def compact_result(operation, result):
                "variables": result["variables"], "firmware_match": result["firmware_match"]}
         if result.get("symbols_verified"):
             out["symbols_verified"] = True
+        if result.get("verification_source"):
+            out["verification_source"] = result["verification_source"]
+        if result.get("verification_reason"):
+            out["verification_reason"] = result["verification_reason"]
         return out
     if operation in ("verify_image", "program"):
         out = _strip_boilerplate(result)

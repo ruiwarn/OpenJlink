@@ -6,6 +6,7 @@ import sys
 import textwrap
 import time
 import pytest
+from openjlink import __version__
 from openjlink.common import InputError, ProbeQueueLock, inspect_probe_queues, resolve_queue_limit, resolve_wait_timeout
 from openjlink.hardware import probe as probe_mod
 from openjlink.session import Workbench, dispatch
@@ -41,7 +42,7 @@ def test_multiprocess_fifo_probe_queue_and_status(tmp_path):
     """)
     procs = []
     try:
-        for index, (name, hold) in enumerate((("w1", 0.35), ("w2", 0.18), ("w3", 0.10))):
+        for index, (name, hold) in enumerate((("w1", 0.8), ("w2", 0.4), ("w3", 0.10))):
             ready = tmp_path / f"ready_{name}"
             p = subprocess.Popen(
                 [sys.executable, "-c", worker, name, str(hold), str(lock_dir), str(events_file), str(ready)],
@@ -587,7 +588,7 @@ def test_shared_state_dir_concurrent_waiting(tmp_path):
         wb2 = Workbench(shared_state, wait_timeout_s=5.0)
         try:
             assert wb2.owner.waited_ms > 50
-            assert wb2.ping()["version"] == "0.2.0"
+            assert wb2.ping()["version"] == __version__
         finally:
             wb2.close()
     finally:
