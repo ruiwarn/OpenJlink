@@ -1,0 +1,70 @@
+scripts/openjlink/session.py
+  s_0f41fa421cf6b5::t_412897f145df91 323,379,541,866-874,887,924
+  s_cf01f72272f9e6::t_211c173eaab5fd 13,35,43,107-112,132,257,259,311,318-322,324-378,380-419,421-422,426,430-436,443-447,528,554-556,701,861,875-885,888,891-892,935,945,952,1114-1115,1263,1287,1311
+README.md
+  s_faedce64aa4f62::t_7a9b9ab5e98da2 15,19,22,37-38,44,60
+README.zh-CN.md
+  s_faedce64aa4f62::t_0574fa8bffa015 15,19,22,37-38,44,60
+SKILL.md
+  s_faedce64aa4f62::t_c25cb6c35f38fb 19-20
+pyproject.toml
+  s_cf01f72272f9e6::t_4effd8cdca38ab 7
+references/setup.md
+  s_faedce64aa4f62::t_2d7c566b50b4be 10
+scripts/openjlink/__init__.py
+  s_cf01f72272f9e6::t_28f9248d6bbadb 1
+scripts/openjlink/api.py
+  s_cf01f72272f9e6::t_0f064dc40550c1 49
+scripts/openjlink/cli.py
+  s_cf01f72272f9e6::t_b95e7987f43bf5 290-291
+scripts/openjlink/compact.py
+  s_cf01f72272f9e6::t_54b192d47ba3ef 70-73
+scripts/openjlink/hardware/probe.py
+  s_cf01f72272f9e6::t_001ac5c1762fa3 363-382,386
+scripts/openjlink/symbols/elf.py
+  s_cf01f72272f9e6::t_2ffba2309b6503 31-34
+tests/test_v020_concurrency_and_pitfalls.py
+  s_cf01f72272f9e6::t_2ae8d0327a2c8e 9,45,591
+uv.lock
+  s_9083bfcf90e819::t_c9658c794c7d1e 1-453
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.0",
+  "base_commit_sha": "d13debc426ce5e970f34f8a5aa658392f9513444",
+  "prompts": {},
+  "sessions": {
+    "s_0f41fa421cf6b5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29675-2ad4-7aa0-a628-b9b61f7a71e2",
+        "model": "ccs-ciyuan/gpt-6.2-sol"
+      },
+      "human_author": "cloudcli <cloudli@mail.com>"
+    },
+    "s_9083bfcf90e819": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29636-79c6-77e0-941b-08eec03e78c2",
+        "model": "ccs-ciyuan/gpt-6.2-sol"
+      },
+      "human_author": "cloudcli <cloudli@mail.com>"
+    },
+    "s_cf01f72272f9e6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2966b-ad10-7d52-b294-ba1a452ff925",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "cloudcli <cloudli@mail.com>"
+    },
+    "s_faedce64aa4f62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28366-ece5-7ad2-b736-7a8cd7ef8847",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "cloudcli <cloudli@mail.com>"
+    }
+  }
+}
