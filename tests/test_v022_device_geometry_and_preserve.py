@@ -413,3 +413,63 @@ def test_check_device_fit_ignores_unrelated_auxiliary_ram_banks():
     # CCM RAM at 0x10000000 is outside the 0x20000000 main SRAM window and should not false-positive.
     fit = check_device_fit(dev, flash_ranges=[(0x08000000, 0x10000)], ram_ranges=[(0x10000000, 0x10000), (0x20000000, 0x10000)])
     assert fit["ok"] is True
+
+
+def test_program_reads_preserve_ranges_before_reset_before_to_avoid_bootrom_remap(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJLINK_LOCK_DIR", str(tmp_path / "locks"))
+    xml_path, _, _ = _make_device_env(tmp_path)
+    monkeypatch.setattr("openjlink.hardware.device_db.discover_device_databases", lambda tools=None: [str(xml_path)])
+
+    events = []
+
+    class BootRomRemapProbe(ProgressProbe):
+        def __init__(self):
+            super().__init__([("RN7326_SOC_V2", 0x0, 0x80000, 0x10000000, 0x17000)])
+            self.remap_bootrom = False
+
+        def halt(self):
+            events.append("halt")
+            super().halt()
+
+        def reset(self, halt=True):
+            events.append(("reset", halt))
+            self.remap_bootrom = bool(halt)
+            super().reset(halt=halt)
+
+        def flash_file(self, path, address, on_progress=None):
+            events.append("flash_file")
+            # FLM Init() clears SYSCTL->MAP_CTRL back to linear Flash mapping (REMAP=0).
+            self.remap_bootrom = False
+            super().flash_file(path, address, on_progress=on_progress)
+
+        def memory_read8(self, address, size):
+            if self.remap_bootrom and address >= 0x76C00:
+                return [0xFF] * size
+            return super().memory_read8(address, size)
+
+    app_bin = tmp_path / "app.bin"
+    app_bin.write_bytes(b"\x34" * 512)
+    probe = BootRomRemapProbe()
+    lfs_bytes = bytes([0x75, 0x00, 0x00, 0x00]) + b"littlefs" + bytes(500)
+    for i, b in enumerate(lfs_bytes):
+        probe.mem[0x76C00 + i] = b
+
+    backup_dir = tmp_path / "backups"
+    wb = Workbench(tmp_path / "state", factory=lambda dll: probe)
+    try:
+        wb.connect(69545320, "RN7326_SOC_V2", devices_xml_path=str(xml_path))
+        result = wb.program(
+            path=str(app_bin),
+            base_address=0x8000,
+            preserve_ranges=[{"address": 0x76C00, "size": len(lfs_bytes)}],
+            preserve_backup_dir=str(backup_dir),
+            reset_before=True,
+            confirm=True,
+        )
+        assert result["verified"] is True
+        assert result["preserved_ranges_verified"] == 1
+        assert events[:3] == ["halt", ("reset", True), "flash_file"]
+        bpath = Path(result["preserved_ranges"][0]["backup_path"])
+        assert bpath.read_bytes()[:4] == b"\x75\x00\x00\x00"
+    finally:
+        wb.close()

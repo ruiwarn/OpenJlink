@@ -12,14 +12,14 @@ You can share this repository for new installations or in-place upgrades. A loca
 
 Copy this request to your coding agent:
 
-> Install or upgrade OpenJlink v0.2.2 from https://github.com/ruiwarn/OpenJlink for my user account, including its reusable AI Skill and globally available CLI. Read this README and respect the host's installation policies.
+> Install or upgrade OpenJlink v0.2.3 from https://github.com/ruiwarn/OpenJlink for my user account, including its reusable AI Skill and globally available CLI. Read this README and respect the host's installation policies.
 >
 > 1. Detect the operating system, CPU architecture, actual home directory, and installed AI hosts. Update every existing openjlink Skill directory already present on this machine, and ensure the current host's documented user-level Skill directory is installed (honoring symlinks and configured locations without creating duplicate conflicting copies). If the host does not support Skills, install or upgrade the CLI and report that limitation. Keep project files and unrelated skills unchanged.
 > 2. Reuse compatible installed tools. If uv is missing, download and inspect the official uv 0.12.16 installer linked below, then install it for this user. Reuse a suitable Python 3.10+ interpreter; otherwise install uv-managed Python 3.13.5. Keep these dependencies outside project and system Python packages, and refresh command discovery after installation.
-> 3. Download the v0.2.2 wheel and source ZIP into a user download/cache directory from the release links below and verify their SHA-256 values. Stage the ZIP, then install the contents of its OpenJlink directory as the openjlink Skill directory, with SKILL.md directly inside it. Include agents, references, scripts, and license files. Preserve intentional local edits before updating.
+> 3. Download the v0.2.3 wheel and source ZIP into a user download/cache directory from the release links below and verify their SHA-256 values. Stage the ZIP, then install the contents of its OpenJlink directory as the openjlink Skill directory, with SKILL.md directly inside it. Include agents, references, scripts, and license files. Preserve intentional local edits before updating.
 > 4. Install or upgrade the verified local wheel with the modbus extra using uv tool install, as shown below. This route does not require Git. Make the tool's executable directory available through persistent user PATH; use uv tool update-shell when needed and refresh the current process or open a fresh shell. A private virtual environment alone does not complete global installation.
 > 5. Detect the separately installed official SEGGER J-Link Software Pack via `openjlink inspect-environment` and record its resolved SDK library, device databases, version, and architecture. If hardware support needs it and it is missing, use the official SEGGER download page; stop at required license consent, administrator interaction, or policy restrictions and report that step. Do not substitute a guessed universal SDK version, change USB drivers, or access a target to demonstrate installation. CLI/Skill installation can finish with hardware setup reported pending.
-> 6. From an unrelated directory and fresh shell, without environment activation, verify `openjlink --version`, `--help`, `schema`, `inspect-environment`, and `queue-status`. Version must be 0.2.2 and the catalog must contain 59 operations. Test `ping` and `device_status` in one session without connecting. Verify host Skill discovery; refresh or restart the host if needed, otherwise report discovery pending. Report installed paths, actual versions, checks, and any blocked step. Stop on download or installation failure instead of reporting success.
+> 6. From an unrelated directory and fresh shell, without environment activation, verify `openjlink --version`, `--help`, `schema`, `inspect-environment`, and `queue-status`. Version must be 0.2.3 and the catalog must contain 59 operations. Test `ping` and `device_status` in one session without connecting. Verify host Skill discovery; refresh or restart the host if needed, otherwise report discovery pending. Report installed paths, actual versions, checks, and any blocked step. Stop on download or installation failure instead of reporting success.
 
 Common user-level destinations; `~` means the actual user's home directory on Windows, Linux, or macOS:
 
@@ -41,7 +41,7 @@ Run this baseline from the download/cache directory containing the verified whee
 
 ```text
 uv python install 3.13.5
-uv tool install --upgrade --python 3.13.5 "./openjlink-0.2.2-py3-none-any.whl[modbus]"
+uv tool install --upgrade --python 3.13.5 "./openjlink-0.2.3-py3-none-any.whl[modbus]"
 uv tool update-shell
 openjlink --version
 openjlink --help
@@ -57,7 +57,7 @@ Requires Python 3.10+ and a separately installed SEGGER J-Link Software Pack. Th
 With uv installed, install or upgrade a user-wide command in an isolated tool environment:
 
 ```text
-uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.2"
+uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.3"
 openjlink --version
 openjlink --help
 openjlink schema

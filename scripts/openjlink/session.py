@@ -1426,13 +1426,15 @@ class Workbench:
                 snapshot.unlink(missing_ok=True)
             raise
         clear_diagnostics(probe)
-        if reset_before:
-            try:
-                probe.reset(halt=True)
-            except Exception as exc:
-                raise RuntimeError(f"Pre-program reset-halt failed before flashing: {enrich_probe_error(probe, exc)}") from exc
         preserved = []
         if preserve_ranges:
+            if not probe_halted(probe):
+                try:
+                    probe.halt()
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Pre-program halt before reading preserve_ranges failed: {enrich_probe_error(probe, exc)}"
+                    ) from exc
             if backup_root is not None:
                 backup_root.mkdir(parents=True, exist_ok=True)
             for region in preserve_ranges:
@@ -1467,6 +1469,12 @@ class Workbench:
                     )
                     entry["backup_path"] = str(bpath)
                 preserved.append(entry)
+        clear_diagnostics(probe)
+        if reset_before:
+            try:
+                probe.reset(halt=True)
+            except Exception as exc:
+                raise RuntimeError(f"Pre-program reset-halt failed before flashing: {enrich_probe_error(probe, exc)}") from exc
         self._clear_verification(persist=True)
         clear_diagnostics(probe)
         flash_trace = []
