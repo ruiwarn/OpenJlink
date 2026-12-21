@@ -7,7 +7,7 @@ Requires Python 3.10+ and a separately installed SEGGER J-Link Software Pack. Pr
 Install a persistent user-wide command with uv. Its tool environment keeps dependencies separate from project and system Python packages:
 
 ```text
-uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.3"
+uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.4"
 openjlink --version
 openjlink --help
 ```

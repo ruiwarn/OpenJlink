@@ -50,7 +50,7 @@ from openjlink.hardware.probe import (
     probe_halted,
     resolve_dll_path,
 )
-from openjlink.symbols.elf import Symbols, clip_segments, elf_file_ram_ranges, images, validate_ranges
+from openjlink.symbols.elf import Symbols, clip_segments, elf_file_ram_ranges, images, validate_ranges, write_intel_hex
 
 
 def inspect_environment_host():
@@ -121,8 +121,12 @@ class Workbench:
                 "CREATE TABLE IF NOT EXISTS verifications ("
                 "serial INTEGER NOT NULL, device TEXT NOT NULL, "
                 "segments BLOB NOT NULL, sha256 TEXT NOT NULL, updated_at REAL NOT NULL, "
+                "skip_live_anchors INTEGER NOT NULL DEFAULT 0, "
                 "PRIMARY KEY (serial, device))"
             )
+            cols = {row[1] for row in self.db.execute("PRAGMA table_info(verifications)").fetchall()}
+            if "skip_live_anchors" not in cols:
+                self.db.execute("ALTER TABLE verifications ADD COLUMN skip_live_anchors INTEGER NOT NULL DEFAULT 0")
             self.db.execute("UPDATE jobs SET state='unknown' WHERE state IN ('accepted','running')")
             self.db.commit()
             self.executor = ThreadPoolExecutor(max_workers=1)
@@ -136,6 +140,7 @@ class Workbench:
         self.factory = factory if factory is not None else (lambda dll_path=None: new_probe(dll_path, log_path=self.directory / "jlink.log"))
         self.probe = None
         self.selection = None
+        self._dll_path = None
         self.device_info = None
         self._device_catalog = None
         self.probe_lock = None
@@ -243,7 +248,13 @@ class Workbench:
         if self.probe:
             if requested != self.selection or self.quarantine:
                 raise InputError("Disconnect the current/uncertain session explicitly first")
-            return {**self.device_status(), "waited_ms": 0.0, "queue_position": 0}
+            status = {**self.device_status(), "waited_ms": 0.0, "queue_position": 0}
+            if self.device_info is not None:
+                status["device_info"] = self._compact_device_info(self.device_info)
+                similar = find_similar_devices(device, self._device_catalog, limit=6)
+                if similar:
+                    status["similar_devices"] = similar
+            return status
         import pylink
         effective_timeout = self.wait_timeout_s if wait_timeout_s is None else float(wait_timeout_s)
         effective_limit = self.queue_limit if queue_limit is None else int(queue_limit)
@@ -268,6 +279,7 @@ class Workbench:
             probe.connect(device, speed=speed_khz)
             self.probe = probe
             self.selection = requested
+            self._dll_path = dll_path
             self.last_wait_ms = self.probe_lock.waited_ms
             self._load_connected_device_info(probe, device, dll_path, resolved_xml)
             self._clear_verification(persist=False)
@@ -381,6 +393,7 @@ class Workbench:
             finally:
                 self.probe = None
                 self.selection = None
+                self._dll_path = None
                 self.device_info = None
                 self._device_catalog = None
                 self.rtt = False
@@ -421,37 +434,49 @@ class Workbench:
                 )
                 self.db.commit()
 
-    def _save_verified_segments(self, segments):
+    def _save_verified_segments(self, segments, skip_live_anchors=False):
         if not self.selection:
             return
         packed = self._pack_segments(segments)
         digest = hashlib.sha256(packed).hexdigest()
         blob = zlib.compress(packed, 6)
+        flag = 1 if skip_live_anchors else 0
         with self.db_lock:
             self.db.execute(
-                "INSERT INTO verifications (serial, device, segments, sha256, updated_at) "
-                "VALUES (?, ?, ?, ?, ?) "
+                "INSERT INTO verifications (serial, device, segments, sha256, updated_at, skip_live_anchors) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(serial, device) DO UPDATE SET "
-                "segments=excluded.segments, sha256=excluded.sha256, updated_at=excluded.updated_at",
-                (self.selection["serial"], self.selection["device"], blob, digest, time.time()),
+                "segments=excluded.segments, sha256=excluded.sha256, updated_at=excluded.updated_at, "
+                "skip_live_anchors=MAX(verifications.skip_live_anchors, excluded.skip_live_anchors)",
+                (self.selection["serial"], self.selection["device"], blob, digest, time.time(), flag),
+            )
+            self.db.commit()
+
+    def _mark_skip_live_anchors(self):
+        if not self.selection:
+            return
+        with self.db_lock:
+            self.db.execute(
+                "UPDATE verifications SET skip_live_anchors=1 WHERE serial=? AND device=?",
+                (self.selection["serial"], self.selection["device"]),
             )
             self.db.commit()
 
     def _load_persisted_segments(self, serial, device):
         with self.db_lock:
             row = self.db.execute(
-                "SELECT segments, sha256 FROM verifications WHERE serial=? AND device=?",
+                "SELECT segments, sha256, skip_live_anchors FROM verifications WHERE serial=? AND device=?",
                 (serial, device),
             ).fetchone()
         if not row:
-            return None
+            return None, False
         try:
             packed = zlib.decompress(row[0])
         except zlib.error:
-            return None
+            return None, False
         if hashlib.sha256(packed).hexdigest() != row[1]:
-            return None
-        return self._unpack_segments(packed)
+            return None, False
+        return self._unpack_segments(packed), bool(row[2])
 
     def _anchors_match(self, segments):
         if not segments:
@@ -472,16 +497,58 @@ class Workbench:
                     return False
         return True
 
+    def _reopen_probe(self):
+        if not self.probe or not self.selection or self.rtt or self.breakpoints:
+            return False
+        import pylink
+        old = self.probe
+        selection = dict(self.selection)
+        with contextlib.suppress(Exception):
+            old.close()
+        fresh = None
+        try:
+            fresh = self.factory(self._dll_path)
+            clear_diagnostics(fresh)
+            fresh.open(serial_no=selection["serial"])
+            if selection.get("devices_xml_path"):
+                fresh.exec_command(f"JLinkDevicesXMLPath={selection['devices_xml_path']}")
+            fresh.set_tif(getattr(pylink.enums.JLinkInterfaces, selection["interface"]))
+            fresh.connect(selection["device"], speed=selection["speed_khz"])
+            check_probe_link(fresh)
+            self.probe = fresh
+            return True
+        except Exception:
+            if fresh is not None:
+                with contextlib.suppress(Exception):
+                    fresh.close()
+            self.probe = old
+            return False
+
     def _restore_verification(self):
         if not self.probe or not self.selection or self.quarantine:
             return
-        segments = self._load_persisted_segments(self.selection["serial"], self.selection["device"])
+        segments, skip_live_anchors = self._load_persisted_segments(self.selection["serial"], self.selection["device"])
         if not segments:
+            return
+        is_halted = False
+        with contextlib.suppress(Exception):
+            is_halted = probe_halted(self.probe)
+        if skip_live_anchors and not is_halted:
+            self._verified_segments = segments
+            self._verification_source = "restored_state_dir_cached"
+            if self.symbols and self.symbols.matches_verified_segments(segments):
+                self.verified = self.symbols.info["sha256"]
             return
         try:
             matched = self._anchors_match(segments)
         except Exception:
-            matched = False
+            self._mark_skip_live_anchors()
+            self._clear_verification(persist=False)
+            try:
+                check_probe_link(self.probe)
+            except Exception:
+                self._reopen_probe()
+            return
         if not matched:
             self._clear_verification(persist=True)
             return
@@ -622,13 +689,19 @@ class Workbench:
     def _raise_read_error(self, probe, address, size, exc):
         detail = enrich_probe_error(probe, exc)
         speed = self.selection.get("speed_khz") if self.selection else None
+        link_broken = False
         try:
             halted = probe_halted(probe)
         except Exception:
             halted = "unknown"
+            link_broken = True
+        if link_broken:
+            self._mark_skip_live_anchors()
+            self._reopen_probe()
         raise RuntimeError(
             f"{detail} reading 0x{address:08X} (+{size} B, speed_khz={speed}, halted={halted}); "
-            "consider lowering speed_khz or halting before large Flash reads"
+            "live Flash reads can stall SWD or reset single-port Flash MCUs; "
+            "retry with halt_during_verify=true / atomic_halt=true or lower speed_khz"
         ) from exc
 
     def read_memory(self, address: int, size: int):
@@ -661,7 +734,17 @@ class Workbench:
             raise InputError("Load an explicit SVD first")
         registers = self.peripherals.select(names)
         probe = self.require_probe()
-        readings = [timed_read(probe, r["address"], r["bits"] // 8, r["bits"], self.peripherals.byte_order) for r in registers]
+        clear_diagnostics(probe)
+        try:
+            readings = [timed_read(probe, r["address"], r["bits"] // 8, r["bits"], self.peripherals.byte_order) for r in registers]
+            check_probe_link(probe)
+        except InputError:
+            raise
+        except Exception as exc:
+            detail = enrich_probe_error(probe, exc)
+            if detail != str(exc):
+                raise RuntimeError(detail) from exc
+            raise
         return {
             "source": self.peripherals.source,
             "device": self.peripherals.device,
@@ -994,7 +1077,7 @@ class Workbench:
                         )
         self._verified_segments = list(segments)
         self._verification_source = "session"
-        self._save_verified_segments(segments)
+        self._save_verified_segments(segments, skip_live_anchors=halt_during_verify)
         if self.symbols and ((ranges is None and info["sha256"] == self.symbols.info["sha256"]) or self.symbols.matches_verified_segments(segments)):
             self.verified = self.symbols.info["sha256"]
         else:
@@ -1372,12 +1455,15 @@ class Workbench:
                 raise InputError("preserve_ranges allows up to 64 regions and 16 MiB total")
         backup_root = None
         if preserve_backup_dir is not None:
+            if not preserve_ranges:
+                raise InputError("preserve_backup_dir requires non-empty preserve_ranges")
             if not isinstance(preserve_backup_dir, str) or not preserve_backup_dir.strip():
                 raise InputError("preserve_backup_dir must be a non-empty directory path")
             backup_root = Path(preserve_backup_dir).expanduser().resolve()
             if backup_root.exists() and not backup_root.is_dir():
                 raise InputError("preserve_backup_dir exists and is not a directory")
         snapshot = self.directory / (uuid.uuid4().hex + Path(path).suffix)
+        flash_hex = None
         raw = Path(path).read_bytes()
         if len(raw) > 64 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != expected_sha256:
             raise InputError("Image changed since job submission or exceeds size limit")
@@ -1421,38 +1507,45 @@ class Workbench:
                                     f"overlaps preserved range 0x{r_start:08X}..0x{r_end:08X}; "
                                     "program an image aligned outside preserved sectors"
                                 )
-        except BaseException:
-            with contextlib.suppress(OSError):
-                snapshot.unlink(missing_ok=True)
-            raise
-        clear_diagnostics(probe)
-        preserved = []
-        if preserve_ranges:
-            if not probe_halted(probe):
-                try:
-                    probe.halt()
-                except Exception as exc:
-                    raise RuntimeError(
-                        f"Pre-program halt before reading preserve_ranges failed: {enrich_probe_error(probe, exc)}"
-                    ) from exc
-            if backup_root is not None:
-                backup_root.mkdir(parents=True, exist_ok=True)
-            for region in preserve_ranges:
-                r_addr, r_size = region["address"], region["size"]
-                before_bytes, start_ns, end_ns, _ = self._read_chunked(r_addr, r_size)
-                digest = hashlib.sha256(before_bytes).hexdigest()
-                entry = {
-                    "address": r_addr,
-                    "size": r_size,
-                    "sha256": digest,
-                    "data": before_bytes,
-                }
+            flash_path = info["path"]
+            flash_base = base_address or 0
+            if raw.startswith(b"\x7fELF"):
+                flash_hex = self.directory / (uuid.uuid4().hex + ".hex")
+                write_intel_hex(flash_hex, segments)
+                flash_path = str(flash_hex)
+                flash_base = 0
+            clear_diagnostics(probe)
+            preserved = []
+            was_halted_before_preserve = False
+            if preserve_ranges:
+                was_halted_before_preserve = probe_halted(probe)
+                if not was_halted_before_preserve:
+                    try:
+                        probe.halt()
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"Pre-program halt before reading preserve_ranges failed: {enrich_probe_error(probe, exc)}"
+                        ) from exc
                 if backup_root is not None:
-                    bpath = backup_root / f"preserve_0x{r_addr:08X}_{r_size}.bin"
-                    bpath.write_bytes(before_bytes)
-                    meta_path = Path(str(bpath) + ".meta.json")
-                    meta_path.write_text(
-                        json.dumps(
+                    backup_root.mkdir(parents=True, exist_ok=True)
+                for region in preserve_ranges:
+                    r_addr, r_size = region["address"], region["size"]
+                    before_bytes, start_ns, end_ns, _ = self._read_chunked(r_addr, r_size)
+                    digest = hashlib.sha256(before_bytes).hexdigest()
+                    entry = {
+                        "address": r_addr,
+                        "size": r_size,
+                        "sha256": digest,
+                        "data": before_bytes,
+                    }
+                    if backup_root is not None:
+                        bpath = backup_root / f"preserve_0x{r_addr:08X}_{r_size}.bin"
+                        if bpath.exists() or Path(str(bpath) + ".meta.json").exists():
+                            bpath = backup_root / f"preserve_0x{r_addr:08X}_{r_size}_{uuid.uuid4().hex[:8]}.bin"
+                        with bpath.open("xb") as bstream:
+                            bstream.write(before_bytes)
+                        write_json(
+                            str(bpath) + ".meta.json",
                             {
                                 "address": r_addr,
                                 "size": r_size,
@@ -1462,59 +1555,69 @@ class Workbench:
                                 "clock": "host_monotonic_ns",
                                 "target": self.selection,
                             },
-                            ensure_ascii=False,
-                            indent=2,
-                        ),
-                        encoding="utf-8",
-                    )
-                    entry["backup_path"] = str(bpath)
-                preserved.append(entry)
-        clear_diagnostics(probe)
-        if reset_before:
-            try:
-                probe.reset(halt=True)
-            except Exception as exc:
-                raise RuntimeError(f"Pre-program reset-halt failed before flashing: {enrich_probe_error(probe, exc)}") from exc
-        self._clear_verification(persist=True)
-        clear_diagnostics(probe)
-        flash_trace = []
-        last_action = [None]
-        last_pct = [-1]
-
-        def on_progress(action, progress_string, percentage):
-            with contextlib.suppress(Exception):
-                act = action.decode("utf-8", errors="replace") if isinstance(action, (bytes, bytearray)) else str(action)
-                msg = progress_string.decode("utf-8", errors="replace") if isinstance(progress_string, (bytes, bytearray)) else str(progress_string or "")
-                pct = int(percentage)
-                if act != last_action[0] or pct in (0, 100) or abs(pct - last_pct[0]) >= 25:
-                    flash_trace.append({"action": act, "progress": msg, "percent": pct})
-                    last_action[0] = act
-                    last_pct[0] = pct
-
-        try:
-            if self._supports_flash_progress(probe):
-                probe.flash_file(info["path"], base_address or 0, on_progress=on_progress)
-            else:
-                probe.flash_file(info["path"], base_address or 0)
-            result = self.verify_image(info["path"], base_address)
-            for region in preserved:
-                r_addr, r_size, expected_bytes = region["address"], region["size"], region["data"]
-                for offset in range(0, r_size, 4096):
-                    expected_chunk = expected_bytes[offset:offset + 4096]
-                    actual_hex = self.read_memory(r_addr + offset, len(expected_chunk))["hex"]
-                    if actual_hex != expected_chunk.hex():
-                        actual_bytes = bytes.fromhex(actual_hex)
-                        diff = next(i for i, b in enumerate(expected_chunk) if b != actual_bytes[i])
-                        diff_addr = r_addr + offset + diff
-                        raise RuntimeError(
-                            f"Preserved range changed at 0x{diff_addr:08X}: "
-                            f"expected 0x{expected_chunk[diff]:02X}, read 0x{actual_bytes[diff]:02X}; "
-                            "inspect the Flash loader/erase geometry"
                         )
-            if reset_after:
-                probe.reset(halt=False)
-        except Exception as exc:
-            raise RuntimeError(f"Programming effect may be partial: {enrich_probe_error(probe, exc)}") from exc
+                        entry["backup_path"] = str(bpath)
+                    preserved.append(entry)
+            clear_diagnostics(probe)
+            if reset_before:
+                try:
+                    probe.reset(halt=True)
+                except Exception as exc:
+                    raise RuntimeError(f"Pre-program reset-halt failed before flashing: {enrich_probe_error(probe, exc)}") from exc
+            self._clear_verification(persist=True)
+            clear_diagnostics(probe)
+            flash_trace = []
+            last_action = [None]
+            last_pct = [-1]
+
+            def on_progress(action, progress_string, percentage):
+                with contextlib.suppress(Exception):
+                    act = action.decode("utf-8", errors="replace") if isinstance(action, (bytes, bytearray)) else str(action)
+                    msg = progress_string.decode("utf-8", errors="replace") if isinstance(progress_string, (bytes, bytearray)) else str(progress_string or "")
+                    pct = int(percentage)
+                    if act != last_action[0] or pct in (0, 100) or abs(pct - last_pct[0]) >= 25:
+                        flash_trace.append({"action": act, "progress": msg, "percent": pct})
+                        last_action[0] = act
+                        last_pct[0] = pct
+
+            try:
+                if self._supports_flash_progress(probe):
+                    probe.flash_file(flash_path, flash_base, on_progress=on_progress)
+                else:
+                    probe.flash_file(flash_path, flash_base)
+                if not probe_halted(probe):
+                    probe.halt()
+                result = self.verify_image(info["path"], base_address)
+                for region in preserved:
+                    r_addr, r_size, expected_bytes = region["address"], region["size"], region["data"]
+                    for offset in range(0, r_size, 4096):
+                        expected_chunk = expected_bytes[offset:offset + 4096]
+                        actual_hex = self.read_memory(r_addr + offset, len(expected_chunk))["hex"]
+                        if actual_hex != expected_chunk.hex():
+                            actual_bytes = bytes.fromhex(actual_hex)
+                            diff = next(i for i, b in enumerate(expected_chunk) if b != actual_bytes[i])
+                            diff_addr = r_addr + offset + diff
+                            remap_hint = (
+                                " (target was already halted before preserve_ranges read; verify it was not stopped in BootROM/REMAP state)"
+                                if was_halted_before_preserve and expected_chunk[diff] == 0xFF
+                                else ""
+                            )
+                            raise RuntimeError(
+                                f"Preserved range changed at 0x{diff_addr:08X}: "
+                                f"expected 0x{expected_chunk[diff]:02X}, read 0x{actual_bytes[diff]:02X}; "
+                                f"inspect the Flash loader/erase geometry{remap_hint}"
+                            )
+                if reset_after:
+                    probe.reset(halt=False)
+            except Exception as exc:
+                self._clear_verification(persist=True)
+                raise RuntimeError(f"Programming effect may be partial: {enrich_probe_error(probe, exc)}") from exc
+        finally:
+            with contextlib.suppress(OSError):
+                snapshot.unlink(missing_ok=True)
+            if flash_hex is not None:
+                with contextlib.suppress(OSError):
+                    flash_hex.unlink(missing_ok=True)
         response = {
             **result,
             "preserved_ranges_verified": len(preserved),

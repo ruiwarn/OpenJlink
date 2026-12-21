@@ -473,3 +473,311 @@ def test_program_reads_preserve_ranges_before_reset_before_to_avoid_bootrom_rema
         assert bpath.read_bytes()[:4] == b"\x75\x00\x00\x00"
     finally:
         wb.close()
+
+
+def test_program_elf_exports_section_lmas_to_ihex_and_cleans_temp_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJLINK_LOCK_DIR", str(tmp_path / "locks"))
+    elf_path = tmp_path / "split_app.axf"
+    shstrtab = b"\x00.text\x00.shstrtab\x00"
+    flash_data = b"\xDE\xAD\xBE\xEF" * 16
+    ehdr_size = 52
+    phdr_size = 32
+    off_phdrs = ehdr_size
+    off_text = 0x200
+    pad_before_text = b"\x00" * (off_text - (off_phdrs + phdr_size))
+    off_shstrtab = off_text + len(flash_data)
+    off_shdrs = (off_shstrtab + len(shstrtab) + 3) & ~3
+    pad_end = b"\x00" * (off_shdrs - (off_shstrtab + len(shstrtab)))
+
+    ehdr = struct.pack(
+        "<16sHHIIIIIHHHHHH",
+        b"\x7fELF\x01\x01\x01" + b"\x00" * 9,
+        2, 40, 1, 0x8001, off_phdrs, off_shdrs, 0, ehdr_size, phdr_size, 1, 40, 3, 2,
+    )
+    # PT_LOAD intentionally starts at p_paddr=0x7E00 (covering file offset 0), while .text is at 0x8000.
+    phdr = struct.pack("<IIIIIIII", 1, 0, 0x7E00, 0x7E00, off_text + len(flash_data), off_text + len(flash_data), 5, 4)
+
+    def shdr(name_idx, sh_type, flags, addr, offset, size, align=4):
+        return struct.pack("<IIIIIIIIII", name_idx, sh_type, flags, addr, offset, size, 0, 0, align, 0)
+
+    shdrs = b"".join([
+        shdr(0, 0, 0, 0, 0, 0, 0),
+        shdr(shstrtab.index(b".text"), 1, 6, 0x8000, off_text, len(flash_data)),
+        shdr(shstrtab.index(b".shstrtab"), 3, 0, 0, off_shstrtab, len(shstrtab), 1),
+    ])
+    elf_path.write_bytes(ehdr + phdr + pad_before_text + flash_data + shstrtab + pad_end + shdrs)
+
+    seen_flash_suffix = []
+
+    class InspectFlashProbe(ProgressProbe):
+        def flash_file(self, path, address, on_progress=None):
+            seen_flash_suffix.append((Path(path).suffix.lower(), address))
+            super().flash_file(path, address, on_progress=on_progress)
+
+    probe = InspectFlashProbe()
+    probe.mem[0x7E00] = 0xAA
+    state_dir = tmp_path / "state"
+    wb = Workbench(state_dir, factory=lambda dll: probe)
+    try:
+        wb.connect(69545320, "GenericMCU")
+        res = wb.program(
+            path=str(elf_path),
+            allowed_ranges=[{"address": 0x8000, "size": 0x1000}],
+            preserve_ranges=[{"address": 0x7E00, "size": 1}],
+            confirm=True,
+        )
+        assert res["verified"] is True
+        assert seen_flash_suffix == [(".hex", 0)]
+        assert probe.mem[0x7E00] == 0xAA
+        assert not list(state_dir.glob("*.axf"))
+        assert not list(state_dir.glob("*.hex"))
+    finally:
+        wb.close()
+
+
+def test_preserve_failure_clears_persisted_verification_and_rehalts_after_flash(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJLINK_LOCK_DIR", str(tmp_path / "locks"))
+
+    class RunningAfterFlashProbe(ProgressProbe):
+        def __init__(self, corrupt=False):
+            super().__init__()
+            self.corrupt = corrupt
+            self.halts_during_verify = []
+
+        def flash_file(self, path, address, on_progress=None):
+            super().flash_file(path, address, on_progress=on_progress)
+            self.running = True
+            if self.corrupt:
+                self.mem[0x76C00] ^= 0xFF
+
+        def memory_read8(self, address, size):
+            if address == 0x8000:
+                self.halts_during_verify.append(not self.running)
+            return super().memory_read8(address, size)
+
+    app_bin = tmp_path / "app.bin"
+    app_bin.write_bytes(b"\x55" * 64)
+
+    p_ok = RunningAfterFlashProbe(corrupt=False)
+    wb_ok = Workbench(tmp_path / "state_ok", factory=lambda dll: p_ok)
+    try:
+        wb_ok.connect(69545320, "GenericMCU")
+        wb_ok.program(path=str(app_bin), base_address=0x8000, confirm=True)
+        assert p_ok.halts_during_verify and all(p_ok.halts_during_verify)
+    finally:
+        wb_ok.close()
+
+    state_fail = tmp_path / "state_fail"
+    p_fail = RunningAfterFlashProbe(corrupt=True)
+    p_fail.mem[0x76C00] = 0x75
+    wb_fail = Workbench(state_fail, factory=lambda dll: p_fail)
+    try:
+        wb_fail.connect(69545320, "GenericMCU")
+        with pytest.raises(RuntimeError, match="Preserved range changed at 0x00076C00"):
+            wb_fail.program(
+                path=str(app_bin),
+                base_address=0x8000,
+                preserve_ranges=[{"address": 0x76C00, "size": 1}],
+                confirm=True,
+            )
+        assert wb_fail._load_persisted_segments(69545320, "GenericMCU")[0] is None
+        assert not list(state_fail.glob("*.bin"))
+    finally:
+        wb_fail.close()
+
+
+def test_restore_verification_survives_transient_read_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJLINK_LOCK_DIR", str(tmp_path / "locks"))
+    app_bin = tmp_path / "app.bin"
+    payload = b"\xAB\xCD" * 64
+    app_bin.write_bytes(payload)
+    state_dir = tmp_path / "state"
+
+    probe = ProgressProbe()
+    for i, b in enumerate(payload):
+        probe.mem[0x8000 + i] = b
+
+    wb1 = Workbench(state_dir, factory=lambda dll: probe)
+    try:
+        wb1.connect(69545320, "GenericMCU")
+        wb1.verify_image(str(app_bin), base_address=0x8000)
+    finally:
+        wb1.close()
+
+    class GlitchProbe(ProgressProbe):
+        def memory_read8(self, address, size):
+            raise RuntimeError("transient SWD glitch")
+
+    wb2 = Workbench(state_dir, factory=lambda dll: GlitchProbe())
+    try:
+        wb2.connect(69545320, "GenericMCU")
+        assert wb2._verified_segments is None
+        assert wb2._load_persisted_segments(69545320, "GenericMCU")[0] is not None
+    finally:
+        wb2.close()
+
+    wb3 = Workbench(state_dir, factory=lambda dll: probe)
+    try:
+        wb3.connect(69545320, "GenericMCU")
+        assert wb3._verified_segments is not None
+    finally:
+        wb3.close()
+
+
+def test_preserve_backup_dir_requires_ranges_and_never_overwrites(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJLINK_LOCK_DIR", str(tmp_path / "locks"))
+    app_bin = tmp_path / "app.bin"
+    app_bin.write_bytes(b"\x12" * 32)
+    backup_dir = tmp_path / "backups"
+    probe = ProgressProbe()
+    probe.mem[0x76C00] = 0x75
+
+    wb = Workbench(tmp_path / "state", factory=lambda dll: probe)
+    try:
+        wb.connect(69545320, "GenericMCU")
+        with pytest.raises(InputError, match="preserve_backup_dir requires non-empty preserve_ranges"):
+            wb.program(path=str(app_bin), base_address=0x8000, preserve_backup_dir=str(backup_dir), confirm=True)
+
+        r1 = wb.program(
+            path=str(app_bin),
+            base_address=0x8000,
+            preserve_ranges=[{"address": 0x76C00, "size": 1}],
+            preserve_backup_dir=str(backup_dir),
+            confirm=True,
+        )
+        probe.mem[0x76C00] = 0x76
+        r2 = wb.program(
+            path=str(app_bin),
+            base_address=0x8000,
+            preserve_ranges=[{"address": 0x76C00, "size": 1}],
+            preserve_backup_dir=str(backup_dir),
+            confirm=True,
+        )
+        p1 = Path(r1["preserved_ranges"][0]["backup_path"])
+        p2 = Path(r2["preserved_ranges"][0]["backup_path"])
+        assert p1 != p2
+        assert p1.read_bytes() == b"\x75"
+        assert p2.read_bytes() == b"\x76"
+    finally:
+        wb.close()
+
+
+def test_read_peripherals_detects_silent_fault_and_serial_uses_lock_dir(tmp_path, monkeypatch):
+    lock_dir = tmp_path / "custom-locks"
+    monkeypatch.setenv("OPENJLINK_LOCK_DIR", str(lock_dir))
+
+    from openjlink.protocol.serial import port_lock
+    lock = port_lock("COM11")
+    assert lock.path.parent == lock_dir.resolve()
+
+    svd = tmp_path / "dev.svd"
+    svd.write_text(
+        '<device schemaVersion="1.3"><name>M0</name><version>1</version><description>D</description>'
+        '<addressUnitBits>8</addressUnitBits><width>32</width><size>32</size><access>read-write</access>'
+        '<peripherals><peripheral><name>SYS</name><description>D</description><baseAddress>0x40000000</baseAddress>'
+        '<registers><register><name>STAT</name><addressOffset>0</addressOffset></register></registers>'
+        '</peripheral></peripherals></device>',
+        encoding="utf-8",
+    )
+
+    class FaultyPeriphProbe(ProgressProbe):
+        def __init__(self):
+            super().__init__()
+            self._dll = SimpleNamespace(JLINKARM_IsHalted=lambda: 255)
+
+    wb = Workbench(tmp_path / "state", factory=lambda dll: FaultyPeriphProbe())
+    try:
+        wb.connect(69545320, "GenericMCU")
+        wb.load_peripherals(str(svd), "little")
+        with pytest.raises(RuntimeError, match="JLINKARM_IsHalted=255"):
+            wb.read_peripherals(["SYS.STAT"])
+    finally:
+        wb.close()
+
+
+def test_poisoned_swd_link_recovers_after_live_flash_fault_and_uses_auto_width_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJLINK_LOCK_DIR", str(tmp_path / "locks"))
+    created = []
+    auto_calls = []
+
+    class PoisonableProbe(ProgressProbe):
+        def __init__(self):
+            super().__init__()
+            self.poisoned = False
+            self.mem[0x1000E860] = 0x34
+            self.mem[0x1000E861] = 0x12
+            self.mem[0x1000E862] = 0x00
+            self.mem[0x1000E863] = 0x00
+            self._dll = SimpleNamespace(JLINKARM_IsHalted=lambda: 255 if self.poisoned else (1 if not self.running else 0))
+
+        def memory_read(self, address, size, nbits=None):
+            if self.poisoned:
+                raise RuntimeError("poisoned SWD handle")
+            auto_calls.append((address, size, nbits))
+            if address < 0x10000000 and size >= 256:
+                self.poisoned = True
+                return [0] * size
+            return super().memory_read8(address, size)
+
+    def factory(dll):
+        p = PoisonableProbe()
+        created.append(p)
+        return p
+
+    wb = Workbench(tmp_path / "state", factory=factory)
+    try:
+        wb.connect(69545320, "RN7326_SOC_V2")
+        assert len(created) == 1
+
+        # Trigger live Flash read fault that poisons the first probe handle (IsHalted=255).
+        with pytest.raises(RuntimeError, match="JLINKARM_IsHalted=255"):
+            wb.read_memory(0x8000, 512)
+
+        # OpenJlink should have automatically reopened a fresh handle without resetting/halting target.
+        assert len(created) == 2
+        assert created[0].poisoned is True
+        assert created[1].poisoned is False
+
+        # Subsequent aligned 4-byte RAM read succeeds on the healed handle using auto-width SDK access.
+        tick = wb.read_memory(0x1000E860, 4)
+        assert tick["hex"] == "34120000"
+        assert (0x1000E860, 4, None) in auto_calls
+    finally:
+        wb.close()
+
+
+def test_halt_verified_target_skips_live_flash_anchors_on_reconnect(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJLINK_LOCK_DIR", str(tmp_path / "locks"))
+    app_bin = tmp_path / "app.bin"
+    payload = bytes((i * 11 + 3) & 0xFF for i in range(256))
+    app_bin.write_bytes(payload)
+    state_dir = tmp_path / "state"
+
+    live_flash_reads = []
+
+    class SinglePortFlashProbe(ProgressProbe):
+        def memory_read8(self, address, size):
+            if self.running and address < 0x10000000:
+                live_flash_reads.append((address, size))
+            return super().memory_read8(address, size)
+
+    probe = SinglePortFlashProbe()
+    for i, b in enumerate(payload):
+        probe.mem[0x8000 + i] = b
+
+    wb1 = Workbench(state_dir, factory=lambda dll: probe)
+    try:
+        wb1.connect(69545320, "RN7326_SOC_V2")
+        wb1.verify_image(str(app_bin), base_address=0x8000, halt_during_verify=True)
+    finally:
+        wb1.close()
+
+    live_flash_reads.clear()
+    wb2 = Workbench(state_dir, factory=lambda dll: probe)
+    try:
+        wb2.connect(69545320, "RN7326_SOC_V2")
+        assert live_flash_reads == []
+        assert wb2._verified_segments is not None
+        assert wb2._verification_source == "restored_state_dir_cached"
+    finally:
+        wb2.close()

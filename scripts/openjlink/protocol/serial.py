@@ -1,13 +1,12 @@
 import hashlib
 import time
-from pathlib import Path
-import tempfile
 from openjlink.common import FileLock, InputError, approval, hex_bytes, integer, number
+from openjlink.locking import lock_root
 
 
 def port_lock(port):
     key = hashlib.sha256(port.casefold().encode()).hexdigest()
-    return FileLock(Path(tempfile.gettempdir()) / "openjlink-locks" / ("uart-" + key + ".lock"))
+    return FileLock(lock_root() / ("uart-" + key + ".lock"))
 
 
 def serial_ports():

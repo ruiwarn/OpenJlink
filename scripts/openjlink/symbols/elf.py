@@ -164,6 +164,33 @@ def elf_file_ram_ranges(path):
     return elf_ram_ranges(ELFFile(io.BytesIO(raw)))
 
 
+def _ihex_record(rec_type, addr, payload):
+    body = bytearray([len(payload), (addr >> 8) & 0xFF, addr & 0xFF, rec_type])
+    body.extend(payload)
+    checksum = (-sum(body)) & 0xFF
+    return ":" + body.hex().upper() + f"{checksum:02X}"
+
+
+def write_intel_hex(path, segments):
+    lines = []
+    current_upper = None
+    for seg_addr, seg_data in sorted(segments, key=lambda item: item[0]):
+        pos = 0
+        total = len(seg_data)
+        while pos < total:
+            abs_addr = seg_addr + pos
+            upper = (abs_addr >> 16) & 0xFFFF
+            if upper != current_upper:
+                lines.append(_ihex_record(0x04, 0, bytes([(upper >> 8) & 0xFF, upper & 0xFF])))
+                current_upper = upper
+            low = abs_addr & 0xFFFF
+            chunk_len = min(16, total - pos, 0x10000 - low)
+            lines.append(_ihex_record(0x00, low, seg_data[pos:pos + chunk_len]))
+            pos += chunk_len
+    lines.append(":00000001FF")
+    Path(path).write_text("\n".join(lines) + "\n", encoding="ascii")
+
+
 def _segments_cover(verified_segments, req_addr, req_data):
     pos = req_addr
     end = req_addr + len(req_data)

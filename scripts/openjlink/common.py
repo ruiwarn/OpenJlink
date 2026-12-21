@@ -96,7 +96,10 @@ def timed_read(probe, address, size, bits=8, byte_order="little"):
     if address % width or size % width:
         raise InputError("Memory range must align with bus access width")
     start = time.monotonic_ns()
-    values = getattr(probe, f"memory_read{bits}")(address, size // width)
+    if bits == 8 and callable(getattr(probe, "memory_read", None)):
+        values = probe.memory_read(address, size, nbits=None)
+    else:
+        values = getattr(probe, f"memory_read{bits}")(address, size // width)
     if len(values) * width != size:
         raise RuntimeError(f"Short read: requested {size}, received {len(values) * width}")
     data = bytes(values) if width == 1 else b"".join(value.to_bytes(width, byte_order) for value in values)
