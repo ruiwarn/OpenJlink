@@ -1,0 +1,53 @@
+scripts/openjlink/common.py
+  s_2f36fad7e1503e::t_284d70697f1607 10,23
+scripts/openjlink/hardware/probe.py
+  s_2f36fad7e1503e::t_f39da26d9014b8 10,289-293,359-363
+scripts/openjlink/locking.py
+  s_2f36fad7e1503e::t_662bf00be9af3a 14-51,86-110,115-122,125-140,151-167
+scripts/openjlink/protocol/serial.py
+  s_2f36fad7e1503e::t_66fd032f85414b 3,9,31-42,83-84
+scripts/run.py
+  s_2f36fad7e1503e::t_21315c257b09ff 5-9,11-12,14-20
+scripts/setup_runtime.py
+  s_2f36fad7e1503e::t_36997dde7219a5 6-15,17-18,20-27
+tests/test_interfaces.py
+  s_241c3509082c9a::t_9f78f686fdc8e5 267,281,297
+tests/test_v025_dev_flow_and_win_perms.py
+  s_241c3509082c9a::t_524d21b6fb0b53 1-386
+scripts/openjlink/session.py
+  s_eb263980d3fc53::t_99807b1d28cd23 7,25,40,56,98-99,101-110,122,144,166-177,189,226-227,847-865,872,875-876,879,886,891-897,922,925-926,929-930,1026-1045,1050,1056-1057,1063,1072,1082,1092,1109-1155,1184-1197,1231-1233,1237-1281,1431-1459,1504,1514,1524-1527,1626,1634-1635,1657-1658,1661-1686,1697-1699,1725-1728,1806-1840,1866-1868,1955,1958,1960,1963-1964,1973
+scripts/openjlink/symbols/elf.py
+  s_eb263980d3fc53::t_a25e2988a794da 123,127-128,135-136,556-558
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.0",
+  "base_commit_sha": "c0e92b966738bde31ffe9381ffb66a627c4425f2",
+  "prompts": {},
+  "sessions": {
+    "s_241c3509082c9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bf88-6c3b-7b70-971b-58a99f20a8d9",
+        "model": "ccs-ciyuan/gpt-6.2-sol"
+      },
+      "human_author": "cloudcli <cloudli@mail.com>"
+    },
+    "s_2f36fad7e1503e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bf77-11f7-7050-afb0-21f592fce346",
+        "model": "ccs-ciyuan/gpt-6.2-sol"
+      },
+      "human_author": "cloudcli <cloudli@mail.com>"
+    },
+    "s_eb263980d3fc53": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bf7e-d7d1-7cb3-aa1f-afc6f1460d98",
+        "model": "unknown"
+      },
+      "human_author": "cloudcli <cloudli@mail.com>"
+    }
+  }
+}
