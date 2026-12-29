@@ -14,6 +14,10 @@ DEFAULT_QUEUE_LIMIT = 16
 _VERIFIED_LOCK_DIRS = set()
 
 
+def _is_windows():
+    return os.name == "nt"
+
+
 def format_permission_hint(exc, message=None):
     base = str(exc if message is None else message).strip()
     low = base.lower()
@@ -29,7 +33,7 @@ def format_permission_hint(exc, message=None):
         or "拒绝访问" in base
         or "拒绝访问" in str(exc)
     )
-    in_sandbox = os.name == "nt" and any(
+    in_sandbox = _is_windows() and any(
         os.environ.get(k) for k in ("CODEX_SANDBOX", "CODEX_SANDBOX_TYPE", "SANDBOX_RUNTIME")
     )
     is_usb_miss = in_sandbox and any(

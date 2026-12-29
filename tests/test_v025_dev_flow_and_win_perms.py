@@ -179,7 +179,7 @@ def test_windows_lock_fallback_readonly_probe_and_stale_admin_recovery(tmp_path,
 
 def test_windows_sandbox_permission_hints_and_fallback_venv(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENJLINK_LOCK_DIR", str(tmp_path / "locks"))
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr("openjlink.locking._is_windows", lambda: True)
     monkeypatch.setenv("CODEX_SANDBOX", "workspace-write")
 
     hint = format_permission_hint(PermissionError(13, "Access is denied"))
