@@ -12,14 +12,14 @@
 
 把下面这段话复制给你的编程 AI：
 
-> 请从 https://github.com/ruiwarn/OpenJlink 为当前用户安装或升级到 OpenJlink v0.2.4，包括可复用的 AI Skill 和全局 CLI。先阅读本 README，并遵守当前环境的安装规则。
+> 请从 https://github.com/ruiwarn/OpenJlink 为当前用户安装或升级到 OpenJlink v0.2.5，包括可复用的 AI Skill 和全局 CLI。先阅读本 README，并遵守当前环境的安装规则。
 >
 > 1. 检测操作系统、CPU 架构、真实用户主目录以及本机已安装的 AI 宿主。同步更新本机已存在的所有 openjlink Skill 目录，并确保当前宿主文档规定的用户级 Skill 目录已就位（尊重已有软链接与配置位置，避免制造重复冲突副本）。宿主不支持 Skill 时，仍安装或升级 CLI 并明确说明限制。保持工程文件和其他 Skill 不变。
-> 2. 复用已经安装且兼容的工具。如果缺少 uv，下载并检查下方官方 uv 0.12.16 安装器，再安装到当前用户环境。复用合适的 Python 3.10+；没有时安装由 uv 管理的 Python 3.13.5。依赖与工程、系统 Python 包隔离，安装后刷新命令查找路径。
-> 3. 从下方发布链接将 v0.2.4 wheel 和源码 ZIP 下载到用户下载/缓存目录，核对 SHA-256。先解压到临时位置，再将 ZIP 中 OpenJlink 目录的内容安装到 openjlink Skill 目录，确保 SKILL.md 就在该目录下，包含 agents、references、scripts 和许可文件。更新前保留用户有意修改的本地配置。
+> 2. 复用已经安装且兼容的工具。如果缺少 uv，下载并检查下方官方 uv 0.12.16 安装器，再安装到当前用户环境（Windows 若默认策略拦截 `.ps1` 脚本，使用 `powershell -NoProfile -ExecutionPolicy Bypass` 执行）。复用合适的 Python 3.10+；没有时安装由 uv 管理的 Python 3.13.5。依赖与工程、系统 Python 包隔离，安装后刷新命令查找路径。
+> 3. 从下方发布链接将 v0.2.5 wheel 和源码 ZIP 下载到用户下载/缓存目录，核对 SHA-256。先解压到临时位置，再将 ZIP 中 OpenJlink 目录的内容安装到 openjlink Skill 目录，确保 SKILL.md 就在该目录下，包含 agents、references、scripts 和许可文件。清理旧版已从 references/ 迁出的废弃文件，更新前保留用户有意修改的本地配置。
 > 4. 按下方命令使用 uv tool install 安装或升级已校验的本地 wheel 和 modbus 扩展；这条路径不需要 Git。让命令目录进入持久用户 PATH；需要时运行 uv tool update-shell，并刷新当前进程或打开新终端。只建立私有虚拟环境不算完成全局安装。
 > 5. 通过 `openjlink inspect-environment` 检查用户安装的官方 SEGGER J-Link Software Pack，记录自动解析出的 SDK 动态库、器件库、版本和架构。如果硬件使用需要它且尚未安装，引导使用 SEGGER 官方下载页；遇到必须由用户确认的许可、管理员交互或环境限制时，停在该步骤并说明情况。不要猜通用 SDK 版本，不要更换 USB 驱动，也不要操作目标板来证明安装成功。可以完成 CLI/Skill 安装并单列硬件环境待处理。
-> 6. 在无关目录、新终端、不激活虚拟环境的情况下，验证 `openjlink --version`、`--help`、`schema`、`inspect-environment` 和 `queue-status`。版本应为 0.2.4，清单应包含 59 项操作。在同一 session 中测试 `ping` 与 `device_status`，全程不连接目标。确认宿主能够发现 Skill；需要时刷新或重启宿主，否则报告发现状态待确认。报告安装路径、实际版本、验证结果和未完成步骤。下载或安装失败时停止，不要报告成功。
+> 6. 在无关目录、新终端、不激活虚拟环境的情况下，验证 `openjlink --version`、`--help`、`schema`、`inspect-environment` 和 `queue-status`。版本应为 0.2.5，清单应包含 61 项操作。在同一 session 中测试 `ping` 与 `device_status`，全程不连接目标。确认宿主能够发现 Skill；需要时刷新或重启宿主，否则报告发现状态待确认。报告安装路径、实际版本、验证结果和未完成步骤。下载或安装失败时停止，不要报告成功。
 
 常见用户级目录如下；`~` 表示 Windows、Linux 或 macOS 中当前用户的真实主目录：
 
@@ -41,7 +41,7 @@
 
 ```text
 uv python install 3.13.5
-uv tool install --upgrade --python 3.13.5 "./openjlink-0.2.4-py3-none-any.whl[modbus]"
+uv tool install --upgrade --python 3.13.5 "./openjlink-0.2.5-py3-none-any.whl[modbus]"
 uv tool update-shell
 openjlink --version
 openjlink --help
@@ -57,7 +57,7 @@ openjlink schema
 已安装 uv 时，通过独立工具环境安装或升级用户级全局命令：
 
 ```text
-uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.4"
+uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.5"
 openjlink --version
 openjlink --help
 openjlink schema
@@ -83,9 +83,9 @@ openjlink inspect-environment --compact
 openjlink inspect-device --device Cortex-M4 --compact
 openjlink discover-probes
 openjlink queue-status
-openjlink inspect-image --path build/app.bin --base-address 0x08000000
+openjlink program --device Cortex-M4 --paths '["build/boot.hex","build/app.axf"]' --reset-after --confirm --compact
+openjlink write-variable --device Cortex-M4 --symbols build/app.axf --name g_mode --value 1 --confirm --compact
 openjlink type-info --symbols build/app.elf --name AppConfig_t --compact
-openjlink read-memory --device Cortex-M4 --address 0x08000000 --size 64 --compact
 openjlink schema start_job --compact
 ```
 
@@ -93,16 +93,16 @@ openjlink schema start_job --compact
 
 ### 多进程并发竞态与自动 FIFO 排队
 
-当多个进程、测试脚本或 AI 助手同时访问同一个 J-Link 探针时，OpenJlink 会基于跨平台内核文件锁（默认 `<tempdir>/openjlink-locks/probe-<serial>/`）自动进入严格先来后到（FIFO）排队队列：等待期间不产生任何争抢 USB 的通信，前一个进程一旦 `disconnect` 或退出（含崩溃或被 `SIGKILL` 强杀），内核瞬时释锁、自动清理死票据并由队首进程无缝接管。
+当多个进程、测试脚本或 AI 助手同时访问同一个 J-Link 探针时，OpenJlink 会基于跨平台内核文件锁（默认 `<tempdir>/openjlink-locks-<user>/probe-<serial>/`，在禁写 `%TEMP%` 的 Windows 受限沙箱中自动回退到工作目录 `.openjlink-tmp/`；Windows 沙箱宿主下执行 USB/串口硬件命令请开启沙箱提权）自动进入严格先来后到（FIFO）排队队列：等待期间不产生任何争抢 USB 的通信，前一个进程一旦 `disconnect` 或退出（含崩溃或被 `SIGKILL` 强杀），内核瞬时释锁、自动清理死票据并由队首进程无缝接管。
 
 默认最长等待 `300s`（可通过 `--wait-timeout` 或 `OPENJLINK_WAIT_TIMEOUT` 调整，设 `0` 则忙时立即失败），默认单探针最多排队 `16` 个等待进程（`--queue-limit` / `OPENJLINK_QUEUE_LIMIT`）。等待超时或队满时会直接报出当前占用者的 PID、目标芯片、`state_dir` 和占用时长，随时可用 `openjlink queue-status` 查看实时队列。
 
 ### 持久会话与批量执行
 
-需要连续多步调试、RTT 或高频符号读写时，使用持久进程或批处理模式：
+需要连续多步调试、RTT 或高频符号读写时，使用持久进程或批处理模式（`--state-dir` 可省略，未传时自动创建并在退出时清理临时目录；交互式会话默认 `1800s` 空闲自动让出探针）：
 
 ```text
-openjlink --state-dir .openjlink-state session
+openjlink session --compact
 ```
 
 输入每行一个 JSON 请求，输出每行一个即时响应：
@@ -119,17 +119,17 @@ openjlink --state-dir .openjlink-state session
 | 开发场景 | 操作 |
 |---|---|
 | 连不上、查看探针并发排队、核对主机 SDK 与器件库 | inspect-environment、inspect-device、discover-probes、queue-status、connect、probe-info |
-| 编译、防看门狗烧录、复位、擦除与程序核对 | run-build、inspect-image、program、reset、erase、start-job、job-status、wait-job、verify-image、check-heartbeat |
-| 查看 RAM、Flash、缓冲和配置 | read-memory、read-regions、dump-memory、write-memory、write-regions |
-| 全局变量、结构体/匿名联合体、typedef 布局与数组定位 | load-symbols、search-symbols、type-info、read-variable、read-variables、write-variable、write-variables、symbolize |
+| 编译、防看门狗单镜像/多镜像（Boot+APP 一次）烧录、复位、擦除与程序核对 | run-build、inspect-image、program、reset、erase、start-job、job-status、wait-job、verify-image、check-heartbeat |
+| 查看 RAM、Flash、缓冲和配置（默认拦截误写 Flash/空指针） | read-memory、read-regions、dump-memory、write-memory、write-regions |
+| 全局变量、结构体/匿名联合体、typedef 布局、运行时 RAM 指针解码与数组定位 | load-symbols、search-symbols、type-info、read-variable、read-variables、write-variable、write-variables、read-typed、symbolize |
 | 查看外设寄存器和位域 | load-peripherals、list-peripherals、read-peripherals |
-| 暂停、单步、断点、故障取证 | debug-control、breakpoint、core-registers、fault-snapshot |
+| 暂停、单步、断点等待、Cortex-M 中断状态与故障取证 | debug-control、breakpoint、wait-halt、core-registers、fault-snapshot |
 | 日志、二进制交互和连续记录 | rtt-start、rtt-channels、rtt-read、rtt-write、start-job、export-rtt |
 | 曲线、回放、遥测缺口、前后对比 | decode-packets、summarize-recording、compare-recordings、render-recording |
 | RTOS 线程与运行事件 | gdb-server-arguments、gdb-inspect、decode-systemview、analyze-events |
 | 串口、RS485 与协议回归 | serial-ports、serial-exchange、modbus、run-build |
 
-全部 59 项操作及真实签名以 `openjlink schema` 为准。更多流程见 [工程使用](references/setup.md)、[应用场景](references/scenarios.md)、[调试](references/debugging.md)、[采集](references/capture.md)、[RTOS](references/rtos.md) 和 [协议](references/protocol.md)。
+全部 61 项操作及真实签名以 `openjlink schema` 为准。更多流程见 [工程使用](references/setup.md)、[应用场景](references/scenarios.md)、[调试](references/debugging.md)、[采集](references/capture.md)、[RTOS](references/rtos.md) 和 [协议](references/protocol.md)。
 
 ## 结果与限制
 
@@ -137,7 +137,7 @@ openjlink --state-dir .openjlink-state session
 
 当前内存地址为 32 位；指令断点按 Thumb 使用；故障快照面向列出的 Cortex-M 架构。DWARF 支持固定地址全局符号（含跨编译单元静态同名消歧 `file.c::symbol`）、结构体与匿名联合体成员、通过 `type-info` 直接查询 C `struct`/`union`/`enum`/`typedef` 内存布局、单维数组、标量以及最大 4096 字节结构体的浅层字段解码。SVD 当前支持非 cluster 寄存器/位域读取，不提供 SVD 写入。
 
-采集为单拥有者、有界任务；RTT 读取会消耗目标缓冲。没有跨进程历史订阅、实时共享后台、触发前后环形采集、完整 RTOS 图形时间线或 SWO/ETM 采集。细项和优先级见 [能力差距](references/coverage.md)。
+采集为单拥有者、有界任务；RTT 读取会消耗目标缓冲。没有跨进程历史订阅、实时共享后台、触发前后环形采集、完整 RTOS 图形时间线或 SWO/ETM 采集。细项和优先级见 [能力差距](docs/coverage.md)。
 
 ## 开发检查
 

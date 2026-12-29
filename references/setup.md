@@ -1,56 +1,38 @@
 # CLI installation and project use
 
-Requires Python 3.10+ and a separately installed SEGGER J-Link Software Pack. Project firmware does not need a build dependency on OpenJlink.
+Requires Python 3.10+ and a separately installed SEGGER J-Link Software Pack.
 
 ## Install once, use across projects
 
-Install a persistent user-wide command with uv. Its tool environment keeps dependencies separate from project and system Python packages:
-
 ```text
-uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git@v0.2.4"
+uv tool install --upgrade "openjlink[modbus] @ git+https://github.com/ruiwarn/OpenJlink.git"
 openjlink --version
-openjlink --help
 ```
 
-If uv reports that its executable directory is missing from PATH, run `uv tool update-shell` and open a new shell. Verify command discovery and execution from a directory unrelated to the source or Skill, without environment activation. Do not report global installation complete when only an absolute Skill path or a private `.venv` works. Do not replace an unrelated command with the same name without checking its owner.
+If `uv` is missing on Windows where PowerShell blocks `.ps1` scripts, run the official installer via `powershell -NoProfile -ExecutionPolicy Bypass -Command "..."`. Run `uv tool update-shell` if the tool bin directory is not yet on `PATH`.
 
-For a source-development fallback, `python scripts/setup_runtime.py` creates the Skill's private `.venv`, and `python <absolute-OpenJlink-directory>/scripts/run.py ...` uses it. This fallback does not install a global command. Skill locations can differ across Windows, Linux, and macOS; resolve this fallback from the actual installation directory rather than hardcoding one machine's path. Stop on installation failure instead of modifying system Python packages.
+For local source fallback without global installation, `python scripts/setup_runtime.py` creates `.venv` (automatically falling back to `%LOCALAPPDATA%/openjlink/.venv` or `~/.cache/openjlink/.venv` when the Skill directory is read-only), and `python <Skill-dir>/scripts/run.py ...` runs it.
 
-OpenJlink automatically discovers installed SEGGER J-Link shared libraries (`JLink_x64.dll` / `JLink_arm64.dll` / `JLinkARM.dll` on Windows, `libjlinkarm.dylib` on macOS, `libjlinkarm.so` on Linux) and `JLinkDevices.xml` across `PATH`, Windows Registry, `/Applications/SEGGER`, `~/Applications/SEGGER`, `/opt/SEGGER`, and `OPENJLINK_DLL_PATH` / `OPENJLINK_DEVICES_XML`.
+OpenJlink auto-discovers SEGGER shared libraries (`JLink_x64.dll`, `libjlinkarm.dylib`, `libjlinkarm.so`) and `JLinkDevices.xml` across standard install paths, `PATH`, Windows Registry, and `OPENJLINK_DLL_PATH` / `OPENJLINK_DEVICES_XML`.
 
-## Command forms and one-shot execution
+## One-shot commands and persistent sessions
 
 ```text
-openjlink --version
-openjlink schema --compact
 openjlink inspect-environment --compact
 openjlink inspect-device --device Cortex-M4 --compact
 openjlink discover-probes
 openjlink queue-status
-openjlink inspect-image --path build/app.bin --base-address 0x08000000
-openjlink type-info --symbols build/app.elf --name AppConfig_t --compact
-openjlink probe-info --device Cortex-M4 --compact
-openjlink read-memory --device Cortex-M4 --address 0x08000000 --size 64 --compact
-openjlink program --device Cortex-M4 --path build/app.bin --base-address 0x08000000 --reset-after --confirm
-openjlink --state-dir .openjlink-state --compact session --batch requests.jsonl --stop-on-error
+openjlink program --device <MCU> --paths '["build/boot.hex","build/app.axf"]' --reset-after --confirm --compact
+openjlink read-variables --device <MCU> --symbols build/app.axf --names '["g_state","g_count"]' --compact
+openjlink write-variable --device <MCU> --symbols build/app.axf --name g_mode --value 1 --confirm --compact
+openjlink session --compact
 ```
 
-CLI subcommands, `schema`, and `call` accept both hyphens and underscores (`read-memory` or `read_memory`). Integers on CLI flags accept the `0x` prefix; JSON payloads use standard decimal numbers. `inspect-environment`, `inspect-device`, `discover-probes`, `queue-status`, `ping`, offline image/recording analysis, and one-shot commands supplying `--device` or `--symbols` do not require `--state-dir`.
+- Both hyphens and underscores work across CLI subcommands, `schema`, and `call`. Set `OPENJLINK_COMPACT=1` to enable `--compact` by default.
+- `--state-dir` is optional everywhere (including `openjlink session`, which uses an auto-cleaned temporary directory when omitted; pass an explicit `--state-dir` when persisting `symbols_verified` or async `jobs.sqlite3` across separate one-shot invocations).
+- Interactive `session` defaults to `--idle-timeout 1800` seconds (auto-releasing an idle probe when no job, RTT stream, or breakpoint is active; pass `--idle-timeout 0` to disable), preventing orphan processes from locking the probe or Windows `openjlink.exe` during upgrades.
 
-## Cross-process concurrency and FIFO probe queue
+## Cross-process FIFO queue and Windows permissions
 
-When multiple processes or agents target the same J-Link probe concurrently, OpenJlink serializes hardware access through a crash-safe OS file-lock FIFO ticket queue under `OPENJLINK_LOCK_DIR` (default `<tempdir>/openjlink-locks/probe-<serial>/`):
-
-- If another OpenJlink process is actively using the probe, new contenders automatically wait in strict FIFO order without generating competing USB traffic, then acquire the probe as soon as the previous owner disconnects or exits.
-- If a holding or waiting process crashes or receives `SIGKILL`, the OS kernel releases its file descriptor lock immediately and dead queue tickets are reaped automatically without deadlocks.
-- Default wait timeout is `300s` (`--wait-timeout` / `wait_timeout_s` / `OPENJLINK_WAIT_TIMEOUT`; `0` fails fast immediately if busy). Default queue capacity is `16` waiting contenders (`--queue-limit` / `queue_limit` / `OPENJLINK_QUEUE_LIMIT`).
-- `connect` reports `waited_ms` and `queue_position`. Timeout or queue-full errors report the active holder's `pid`, `device`, `state_dir`, and `held_for` duration. Use `openjlink queue-status` to inspect active holders and queued waiters at any time.
-- When exactly one J-Link probe is connected, `serial` may be omitted; when multiple probes are connected, `serial` is required so operations never target the wrong board.
-
-## Persistent hardware sessions
-
-One `session` process accepts one JSON request per line and immediately emits one JSON response per line (`{"id": 1, "operation": "ping", "arguments": {}}`). Pass `--idle-timeout <seconds>` (or `OPENJLINK_IDLE_TIMEOUT`) on interactive sessions if an unattended open stdin pipe should automatically release the probe after inactivity when no job, RTT stream, or breakpoint is active.
-
-Protocol and hardware errors return `ok=false`. A failed single call exits nonzero (`--stop-on-error` exits nonzero on the first failed batch step); an interactive session continues accepting requests, so callers must inspect `ok` on every response.
-
-Closing input ends the session, waits for submitted jobs, disconnects the probe, and releases the probe queue lock. Long-job status persists in `state_dir/jobs.sqlite3`. If saving a job result fails, `job_status` reports `state=unknown`, `persisted=false`, and `persistence_error`; restore storage before restarting and never replay an `unknown` job under a new ID.
+- Concurrent processes targeting the same J-Link probe queue in crash-safe FIFO order under `OPENJLINK_LOCK_DIR` (default `<tempdir>/openjlink-locks-<user>/`, avoiding cross-account ACL collisions on shared Windows machines). Dead holders and stale unlocked files are reaped automatically.
+- **Windows sandboxes (Codex / Claude Code)**: When `%TEMP%` is blocked by a `workspace-write` sandbox, lock and temp state directories automatically fall back to `<cwd>/.openjlink-tmp/` so offline commands work zero-config. Hardware USB probe and `COM` port access blocked by Windows sandboxes (`WinError 5`) must be executed with sandbox escalation.

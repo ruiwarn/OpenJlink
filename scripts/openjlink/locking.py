@@ -11,6 +11,44 @@ import uuid
 
 DEFAULT_WAIT_TIMEOUT_S = 300.0
 DEFAULT_QUEUE_LIMIT = 16
+_VERIFIED_LOCK_DIRS = set()
+
+
+def format_permission_hint(exc, message=None):
+    base = str(exc if message is None else message).strip()
+    low = base.lower()
+    raw_low = str(exc).lower()
+    is_perm = (
+        isinstance(exc, PermissionError)
+        or getattr(exc, "winerror", None) == 5
+        or getattr(exc, "errno", None) == 13
+        or "access is denied" in low
+        or "permission denied" in low
+        or "access is denied" in raw_low
+        or "permission denied" in raw_low
+        or "拒绝访问" in base
+        or "拒绝访问" in str(exc)
+    )
+    in_sandbox = os.name == "nt" and any(
+        os.environ.get(k) for k in ("CODEX_SANDBOX", "CODEX_SANDBOX_TYPE", "SANDBOX_RUNTIME")
+    )
+    is_usb_miss = in_sandbox and any(
+        w in low for w in ("no connected j-link", "could not open", "cannot connect", "usb", "port unavailable")
+    )
+    if (is_perm or is_usb_miss) and "sandbox escalation" not in low:
+        hint = "Windows sandbox or insufficient permissions blocked hardware/port access; re-run openjlink outside the sandbox (with sandbox escalation)"
+        return f"{base} ({hint})" if base else hint
+    return base
+
+
+def _user_tag():
+    raw = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+    if not raw:
+        with contextlib.suppress(Exception):
+            import getpass
+            raw = getpass.getuser()
+    cleaned = "".join(ch if (ch.isalnum() or ch in "-_.") else "_" for ch in str(raw).strip())
+    return cleaned[:48] or "default"
 
 
 def resolve_wait_timeout(wait_timeout_s=None):
@@ -45,21 +83,61 @@ def resolve_queue_limit(queue_limit=None):
     return DEFAULT_QUEUE_LIMIT
 
 
-def lock_root():
-    override = os.environ.get("OPENJLINK_LOCK_DIR")
-    if override and override.strip():
-        base = Path(override).expanduser().resolve()
-    else:
-        base = Path(tempfile.gettempdir()).resolve() / "openjlink-locks"
-    _ensure_dir(base, shared=True)
-    return base
-
-
 def _ensure_dir(path, shared=False):
     path.mkdir(parents=True, exist_ok=True)
     if shared and os.name != "nt":
         with contextlib.suppress(OSError):
             os.chmod(path, 0o1777)
+
+
+def _usable_lock_dir(candidate):
+    key = str(candidate)
+    if key in _VERIFIED_LOCK_DIRS and candidate.is_dir():
+        return True
+    try:
+        _ensure_dir(candidate, shared=True)
+        probe_file = candidate / f".probe-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        fd = os.open(str(probe_file), os.O_CREAT | os.O_RDWR, 0o666)
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            probe_file.unlink(missing_ok=True)
+        _VERIFIED_LOCK_DIRS.add(key)
+        return True
+    except OSError:
+        _VERIFIED_LOCK_DIRS.discard(key)
+        return False
+
+
+def lock_root():
+    override = os.environ.get("OPENJLINK_LOCK_DIR")
+    if override and override.strip():
+        base = Path(override).expanduser().resolve()
+        _ensure_dir(base, shared=True)
+        return base
+    primary = Path(tempfile.gettempdir()).resolve() / f"openjlink-locks-{_user_tag()}"
+    if _usable_lock_dir(primary):
+        return primary
+    fallback = (Path.cwd() / ".openjlink-tmp" / "locks").resolve()
+    _ensure_dir(fallback, shared=True)
+    return fallback
+
+
+def _probe_locked_readonly(path):
+    p = Path(path)
+    if not p.is_file():
+        return False
+    try:
+        fd = os.open(str(p), os.O_RDONLY)
+    except OSError:
+        return True
+    stream = os.fdopen(fd, "rb")
+    try:
+        if _try_lock(stream, exclusive=(os.name == "nt")):
+            _unlock(stream)
+            return False
+        return True
+    finally:
+        stream.close()
 
 
 def _open_stream(path, create=True, shared=False):
@@ -70,11 +148,23 @@ def _open_stream(path, create=True, shared=False):
     writable = True
     try:
         fd = os.open(str(path), flags, mode)
-    except PermissionError:
-        if create or os.name == "nt":
-            raise
-        fd = os.open(str(path), os.O_RDONLY)
-        writable = False
+    except PermissionError as exc:
+        if not create:
+            fd = os.open(str(path), os.O_RDONLY)
+            writable = False
+        else:
+            reopened = None
+            if shared and path.is_file() and not _probe_locked_readonly(path):
+                with contextlib.suppress(OSError):
+                    path.unlink(missing_ok=True)
+                with contextlib.suppress(PermissionError):
+                    reopened = os.open(str(path), flags, mode)
+            if reopened is None:
+                raise PermissionError(
+                    f"Lock file permission denied at {path} (possibly created by an elevated Administrator or another user); "
+                    "remove the stale lock file or set OPENJLINK_LOCK_DIR"
+                ) from exc
+            fd = reopened
     if shared and writable and os.name != "nt":
         with contextlib.suppress(OSError):
             os.fchmod(fd, 0o666)

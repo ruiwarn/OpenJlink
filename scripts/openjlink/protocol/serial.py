@@ -1,12 +1,12 @@
 import hashlib
 import time
-from openjlink.common import FileLock, InputError, approval, hex_bytes, integer, number
+from openjlink.common import FileLock, InputError, approval, format_permission_hint, hex_bytes, integer, number
 from openjlink.locking import lock_root
 
 
 def port_lock(port):
     key = hashlib.sha256(port.casefold().encode()).hexdigest()
-    return FileLock(lock_root() / ("uart-" + key + ".lock"))
+    return FileLock(lock_root() / ("uart-" + key + ".lock"), shared=True)
 
 
 def serial_ports():
@@ -28,10 +28,18 @@ def serial_exchange(port: str, data_hex: str = "", baudrate: int = 115200, parit
     if data:
         approval(confirm)
     start = time.monotonic_ns()
-    with port_lock(port), serial.serial_for_url(port, baudrate, bytesize=databits, parity=parity,
-                                        stopbits=stopbits, timeout=timeout, write_timeout=timeout) as connection:
-        sent = connection.write(data) if data else 0
-        received = connection.read(maximum)
+    try:
+        with port_lock(port), serial.serial_for_url(port, baudrate, bytesize=databits, parity=parity,
+                                            stopbits=stopbits, timeout=timeout, write_timeout=timeout) as connection:
+            sent = connection.write(data) if data else 0
+            received = connection.read(maximum)
+    except Exception as exc:
+        if isinstance(exc, InputError):
+            raise
+        msg = format_permission_hint(exc)
+        if msg != str(exc).strip():
+            raise RuntimeError(msg) from exc
+        raise
     return {"port": port, "tx_hex": data.hex(), "rx_hex": received.hex(), "sent": sent,
             "complete_write": sent == len(data), "start_ns": start, "end_ns": time.monotonic_ns(),
             "response_correlated": False, "application_acknowledged": False, "retry_safe": False}
@@ -72,7 +80,8 @@ def modbus(port: str, function: int, address: int, slave: int = 1, count: int = 
     with port_lock(port):
         try:
             if not client.connect():
-                raise RuntimeError("Modbus port unavailable")
+                err = RuntimeError("Modbus port unavailable")
+                raise RuntimeError(format_permission_hint(err))
             if function in reads:
                 response = getattr(client, reads[function])(address, count=count, device_id=slave)
             else:

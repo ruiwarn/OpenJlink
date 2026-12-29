@@ -1,48 +1,39 @@
 ---
 name: openjlink
-description: Use the OpenJlink CLI for project-independent J-Link embedded development, including connection failures, firmware that does not start, variable and peripheral inspection, RTT logs, unexpected resets, HardFaults, RTOS stalls, and protocol testing. Adapt to the current project's rules without replacing physical acceptance tests.
+description: Use the OpenJlink CLI for project-independent J-Link embedded flashing, symbolic variable and pointer inspection, breakpoint debugging, RTT logs, fault snapshots, RTOS analysis, and serial/Modbus checks.
 ---
 
 # OpenJlink
 
-Reusable J-Link CLI for embedded targets. Supply chip, RTOS, build/test commands, image layout, ELF/SVD paths, and acceptance criteria from the current project.
+Project-independent J-Link CLI (fallback: Skill `scripts/run.py`; see [setup](references/setup.md)). Always pass `--compact` (or set `OPENJLINK_COMPACT=1`).
 
-## Project use
+## Fast Dev Workflows
 
-Prefer global `openjlink` (fallback: Skill `.venv` / `scripts/run.py`; see [setup](references/setup.md)). Read project rules first, establish a baseline before stimuli, and read back modified state to verify writes and cleanup.
+- **One-pass full flash (`Boot + APP`) & run**: On development/test boards, flash the latest images directly in a single pass and start execution:
+  `openjlink program --device <MCU> --paths '["boot.hex","app.axf"]' --reset-after --confirm --compact` (or `--path <image>`).
+  When a dev board is corrupted mid-test, re-flash full `Boot + APP` directly to recover. Programming an ELF with DWARF automatically loads and marks its symbols verified inside a `session`.
+- **Symbolic variables first (skip raw address tables)**: Use `read-variables` and `write-variable` / `write-variables` (`--generation` is optional and auto-checks 48-byte ELF Flash anchors in `<5ms`). Do not export manual address tables to poke `write-memory`; `write-memory` is strictly for RAM/MMIO and rejects Flash and `NULL`/vector addresses by default.
+- **Breakpoints, `wait-halt` & safe pointer dereference**:
+  - Pre-arm hardware `breakpoint`s while the target is idle *before* triggering motor, relay, or high-current surges—avoid issuing active SWD `halt` mid-surge.
+  - Wait for hits with one `wait-halt` call (returns `registers` plus Cortex-M `arch.icsr`, `in_isr`, and `irqn`—never spin-poll `core_registers` or hardcode `SCB.ICSR` hex addresses).
+  - Decode struct pointers at breakpoints via `read-typed` (`address`, `type_name`, `require_ram=true`), which rejects `NULL` and non-RAM pointers automatically. Note: halting `>10ms` lets peripherals/DMA continue running, so the first resumed ISR callback may pass `NULL` / overrun packets.
+- **Zero-config sessions & FIFO probe queue**: `openjlink session --compact` needs no `--state-dir` (auto-cleaned temp dir, `1800s` default idle probe release) and queues concurrently across processes in crash-safe FIFO order (`--serial` optional when one probe is attached). On single-port Flash MCUs where live Flash reads stall SWD, pass `--halt-during-verify` / `--atomic-halt`.
+- **Windows sandboxes**: On Windows sandboxed agents (Codex/Claude), run hardware USB/COM `openjlink` commands with sandbox escalation (`%TEMP%` locks/state automatically fall back to `.openjlink-tmp/` for offline commands).
 
-Token-efficient usage:
-- SEGGER J-Link SDK libraries (`JLink_x64.dll`, `libjlinkarm.dylib`, `libjlinkarm.so`) and `JLinkDevices.xml` are auto-discovered across standard Windows/macOS/Linux installations, `PATH`, and `OPENJLINK_DLL_PATH`; `discover-probes`, `inspect-environment`, `inspect-device`, `queue-status`, and `ping` need no `--state-dir`.
-- Before connecting or flashing a target, confirm the exact J-Link `--device` name against the project's flash configuration and run `openjlink inspect-device --device <MCU> --compact` to verify Flash/RAM sizes, `.FLM` sector geometry, and similar family variants. `connect`, `probe-info`, `load-symbols`, and `program` automatically cross-check image/ELF Flash & RAM ranges against the selected device and recommend matching family variants when a wrong sub-variant is passed.
-- Concurrent processes targeting the same J-Link probe automatically queue in crash-safe FIFO order (default wait up to `300s`, queue limit `16`; override via `--wait-timeout`, `--queue-limit`, `OPENJLINK_WAIT_TIMEOUT`, or `OPENJLINK_QUEUE_LIMIT`). When only one probe is attached, `serial` may be omitted.
-- Use one-shot flags (`--device <MCU> [--serial <S/N>] [--symbols <elf>]`) on direct commands like `probe-info`, `read-memory`, `read-variables`, `program`, or `reset`, or run `type-info --symbols <elf> --name <var_or_typedef>` offline without `--state-dir`.
-- For multi-step flows, prefer one `openjlink session --state-dir <dir> --compact --batch <file|-> --stop-on-error` process. Both hyphens and underscores work across CLI subcommands, `schema`, and `call`.
-- Use synchronous `program` / `reset` / `erase` (or async `start_job` + `wait_job` for background `capture`). `program` defaults to `reset_before=true` (reset-halt before flashing to stop running watchdogs), makes `allowed_ranges` optional, supports `preserve_ranges` up to 64 regions / 16 MiB total with optional `preserve_backup_dir`, blocks shared-sector overlaps with preserved regions using `.FLM` sector geometry, reports `planned_erase_sectors` and SDK `flash_trace`, and persists verified Flash segments in `state_dir` (re-validated via live anchors on reconnect) so `load_symbols` and one-shot `--symbols` commands unlock `symbols_verified` across separate calls.
-- For Flash reads/verification on running targets where live Flash reads stall SWD or reset single-port Flash MCUs, pass `--halt-during-verify` (`verify_image`) or `--atomic-halt` (`dump_memory`, `read_regions`, `read_variables`). Once verified with `halt_during_verify=true` (or if a live Flash read faults), `state_dir` remembers to skip live Flash anchor reads on future running-target reconnects so `connect()` never disturbs the MCU. `verify_image` extracts ELF `SHF_ALLOC` section LMAs directly, detects silent J-Link target-status read faults (`JLINKARM_IsHalted` errors) and transient running-target read glitches separately from confirmed Flash mismatches, and reports the exact first differing byte address.
-- Use `read_variables` / `write_variables` for batched symbolic access (`>=12`-char `generation` prefix accepted), `check_heartbeat(name=...)`, `type_info` (supports globals, members, anonymous unions, and `struct`/`typedef` names), and `file.c::symbol` when statics collide across CUs.
-
-## Route from problem
+## Route from Problem
 
 | Problem | Capabilities |
 |---|---|
-| Connect failure / busy probe / VREF / device DB | inspect_environment, inspect_device, discover_probes, queue_status, connect, probe_info |
-| Program / image mismatch / startup | run_build, inspect_image, program, reset, verify_image, check_heartbeat |
-| Variables, structs, typedefs, buffers | load_symbols, search_symbols, type_info, read_variables, write_variables |
-| Peripheral registers / bit fields | load_peripherals, list_peripherals, read_peripherals |
-| Unexpected reset / HardFault | debug_control(halt) -> core_registers, fault_snapshot, symbolize (before reset) |
-| Timed traces / before-after diff | start_job(capture), summarize_recording, compare_recordings, render_recording |
-| RTT logs / RTOS / Serial / Modbus | rtt_*, gdb_inspect, decode_systemview, analyze_events, serial_exchange, modbus |
+| Probe / device DB / SDK check | inspect_environment, inspect_device, discover_probes, queue_status, connect, probe_info |
+| Flash (single or Boot+APP) / verify / boot | run_build, inspect_image, program (`path` or `paths`), reset, verify_image, check_heartbeat |
+| Globals, structs, typedefs, RAM pointers | load_symbols, search_symbols, type_info, read_variables, write_variables, read_typed, write_memory |
+| Breakpoints / ISR context / HardFault | breakpoint, wait_halt, debug_control, core_registers (`include_arch`), fault_snapshot, symbolize |
+| Peripheral registers (SVD) | load_peripherals, list_peripherals, read_peripherals |
+| RTT / timed capture / RTOS / Serial | rtt_*, start_job(capture), summarize_recording, render_recording, gdb_inspect, decode_systemview, analyze_events, serial_exchange, modbus |
 
-Read [scenarios](references/scenarios.md), [debugging](references/debugging.md), [capture](references/capture.md), [rtos](references/rtos.md), [protocol](references/protocol.md), or [coverage](references/coverage.md) as needed.
+Details: [setup](references/setup.md), [debugging](references/debugging.md), [scenarios](references/scenarios.md), [capture](references/capture.md), [rtos](references/rtos.md), [protocol](references/protocol.md).
 
-## Boundaries
+## Boundaries & Reporting
 
-- Pass explicit `serial` whenever multiple probes are connected. Disconnect (or let one-shot/batch commands exit) so queued processes or IDE/GDB can acquire the probe; pass `--idle-timeout` on interactive `session` if unattended pipes might linger.
-- `confirm=true` (`--confirm`) is required for writes, halts, resets, and programming (only within existing authorization).
-- Store `state_dir`, captures, and logs (`<state_dir>/jlink.log`) in task scratch directories, never in the Skill directory.
-- `start_job` acceptance is not completion: wait with `wait_job`; never replay an `unknown` job with a new `request_id`. Stop captures before exiting.
-- Verify SVD read safety against vendor manuals; addresses are 32-bit and breakpoints are Thumb.
-
-## Reporting
-
-State target/tool versions, artifact hashes, checked scope, raw paths, and time sources. Distinguish builds, completed writes, matching readback, execution, and physical acceptance.
+- Pass `--confirm` (`confirm=true`) for writes, halts, resets, and programming within existing task authorization. Disconnect or close `session` stdin on exit so queued processes acquire the probe immediately.
+- Report observed values and pass/fail outcomes concisely; include image paths, addresses, or raw logs only when diagnosing failures.

@@ -52,6 +52,13 @@ def compact_result(operation, result):
     if operation == "read_variables":
         return {"values": result["values"], "firmware_verified": result["firmware_verified"],
                 "generation": result["generation"][:12], "atomic": result["atomic"]}
+    if operation == "read_typed":
+        out = {k: result[k] for k in ("address", "type", "element_size", "count", "value") if k in result}
+        if isinstance(result.get("generation"), str):
+            out["generation"] = result["generation"][:12]
+        return out
+    if operation == "wait_halt":
+        return {k: result[k] for k in ("halted", "timed_out", "waited_ms", "registers") if k in result}
     if operation == "check_heartbeat":
         readings = result.get("readings", [])
         elapsed_ms = round((readings[-1]["end_ns"] - readings[0]["start_ns"]) / 1e6, 2) if readings else 0.0

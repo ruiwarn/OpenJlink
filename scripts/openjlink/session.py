@@ -4,6 +4,7 @@ import inspect
 import json
 import math
 import os
+import shutil
 import sqlite3
 import struct
 import tempfile
@@ -21,6 +22,7 @@ from openjlink.common import (
     active_locked_serials,
     approval,
     file_info,
+    format_permission_hint,
     hex_bytes,
     inspect_probe_queues,
     integer,
@@ -35,6 +37,7 @@ from openjlink.hardware.device_db import (
     check_device_fit,
     compute_erased_sectors,
     find_similar_devices,
+    flash_spans,
     hydrate_device_geometry,
     load_device_catalog,
 )
@@ -50,7 +53,7 @@ from openjlink.hardware.probe import (
     probe_halted,
     resolve_dll_path,
 )
-from openjlink.symbols.elf import Symbols, clip_segments, elf_file_ram_ranges, images, validate_ranges, write_intel_hex
+from openjlink.symbols.elf import Symbols, clip_segments, elf_file_ram_ranges, elf_section_segments, images, validate_ranges, write_intel_hex
 
 
 def inspect_environment_host():
@@ -92,11 +95,20 @@ def ping_payload(state_dir=None):
 
 class Workbench:
     def __init__(self, state_dir=None, factory=None, wait_timeout_s=None, queue_limit=None):
+        self._temp_dir = None
+        self._fallback_temp_path = None
         if state_dir is None:
-            self._temp_dir = tempfile.TemporaryDirectory(prefix="openjlink-state-")
-            self.directory = Path(self._temp_dir.name).resolve()
+            try:
+                self._temp_dir = tempfile.TemporaryDirectory(prefix="openjlink-state-")
+                self.directory = Path(self._temp_dir.name).resolve()
+            except OSError:
+                base = (Path.cwd() / ".openjlink-tmp").resolve()
+                base.mkdir(parents=True, exist_ok=True)
+                fallback = base / f"openjlink-state-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+                fallback.mkdir(parents=True, exist_ok=False)
+                self._fallback_temp_path = fallback
+                self.directory = fallback
         else:
-            self._temp_dir = None
             self.directory = Path(state_dir).expanduser().resolve()
             self.directory.mkdir(parents=True, exist_ok=True)
         try:
@@ -107,10 +119,7 @@ class Workbench:
                 metadata={"state_dir": str(self.directory)},
             ).acquire(timeout_s=self.wait_timeout_s)
         except BaseException:
-            if self._temp_dir is not None:
-                with contextlib.suppress(OSError):
-                    self._temp_dir.cleanup()
-                self._temp_dir = None
+            self._cleanup_temp_dir()
             raise
         try:
             self.gate = threading.RLock()
@@ -132,10 +141,7 @@ class Workbench:
             self.executor = ThreadPoolExecutor(max_workers=1)
         except BaseException:
             self.owner.close()
-            if self._temp_dir is not None:
-                with contextlib.suppress(OSError):
-                    self._temp_dir.cleanup()
-                self._temp_dir = None
+            self._cleanup_temp_dir()
             raise
         self.factory = factory if factory is not None else (lambda dll_path=None: new_probe(dll_path, log_path=self.directory / "jlink.log"))
         self.probe = None
@@ -157,6 +163,18 @@ class Workbench:
         self.unpersisted_job = None
         self.cancel = threading.Event()
 
+    def _cleanup_temp_dir(self):
+        if self._temp_dir is not None:
+            temp_path = Path(self._temp_dir.name)
+            with contextlib.suppress(OSError):
+                self._temp_dir.cleanup()
+            self._temp_dir = None
+            if temp_path.exists():
+                shutil.rmtree(temp_path, ignore_errors=True)
+        if self._fallback_temp_path is not None:
+            shutil.rmtree(self._fallback_temp_path, ignore_errors=True)
+            self._fallback_temp_path = None
+
     def close(self):
         self.executor.shutdown(wait=True)
         try:
@@ -168,10 +186,7 @@ class Workbench:
                 try:
                     self.owner.close()
                 finally:
-                    if self._temp_dir is not None:
-                        with contextlib.suppress(OSError):
-                            self._temp_dir.cleanup()
-                        self._temp_dir = None
+                    self._cleanup_temp_dir()
 
     def ping(self):
         return ping_payload(self.directory)
@@ -208,7 +223,8 @@ class Workbench:
             return integer(int(locked[0]), 1)
         if len(locked) > 1:
             raise InputError(f"Multiple busy J-Link probes ({locked}); specify serial explicitly")
-        raise RuntimeError("No connected J-Link USB probe detected")
+        err = RuntimeError("No connected J-Link USB probe detected")
+        raise RuntimeError(format_permission_hint(err))
 
     def connect(
         self,
@@ -828,29 +844,57 @@ class Workbench:
             write_json(str(p) + ".meta.json", result)
         return result
 
+    def _check_writable_memory_span(self, address: int, size: int, allow_flash: bool = False):
+        if allow_flash:
+            return
+        start = int(address)
+        end = start + int(size)
+        f_spans = list(flash_spans(self.device_info)) if self.device_info else []
+        if self.symbols is not None:
+            f_spans.extend((a, a + s) for a, s in self.symbols.readonly_flash_ranges() if s > 0)
+        for f_start, f_end in f_spans:
+            if f_start < end and start < f_end:
+                raise InputError(
+                    f"write_memory targets Flash region 0x{start:08X}..0x{end:08X} "
+                    f"(Flash 0x{f_start:08X}..0x{f_end:08X}); use program for Flash images or pass allow_flash=true"
+                )
+        if start < 64:
+            raise InputError(
+                f"write_memory rejected NULL/vector address 0x{start:08X}; check for NULL pointer or pass allow_flash=true"
+            )
+
     def write_regions(
         self,
         writes: list[dict],
         confirm: bool = False,
         atomic_halt: bool = False,
         verify_readback: bool = True,
+        allow_flash: bool = False,
     ):
         approval(confirm)
-        if type(atomic_halt) is not bool or type(verify_readback) is not bool:
-            raise InputError("atomic_halt and verify_readback must be boolean")
+        if type(atomic_halt) is not bool or type(verify_readback) is not bool or type(allow_flash) is not bool:
+            raise InputError("atomic_halt, verify_readback, and allow_flash must be boolean")
         if not isinstance(writes, list) or not 1 <= len(writes) <= 8:
             raise InputError("Supply 1..8 write regions")
+        self.require_probe()
         total = 0
         for item in writes:
             if not isinstance(item, dict) or set(item) != {"address", "data_hex"}:
                 raise InputError("Write regions require exactly address and data_hex")
             data = hex_bytes(item["data_hex"])
             memory_range(item["address"], len(data))
+            self._check_writable_memory_span(item["address"], len(data), allow_flash=allow_flash)
             total += len(data)
         if total > 12 * 1024:
             raise InputError("Total writes exceed 12 KiB")
         with self._with_optional_halt(atomic_halt):
-            result = [self.write_memory(item["address"], item["data_hex"], True, atomic_halt=False, verify_readback=verify_readback) for item in writes]
+            result = [
+                self.write_memory(
+                    item["address"], item["data_hex"], True, atomic_halt=False,
+                    verify_readback=verify_readback, allow_flash=allow_flash,
+                )
+                for item in writes
+            ]
         return {
             "ok": all(r.get("ok", True) for r in result),
             "results": result,
@@ -875,16 +919,18 @@ class Workbench:
         expected_hex: str | None = None,
         atomic_halt: bool = False,
         verify_readback: bool = True,
+        allow_flash: bool = False,
     ):
         approval(confirm)
-        if type(atomic_halt) is not bool or type(verify_readback) is not bool:
-            raise InputError("atomic_halt and verify_readback must be boolean")
+        if type(atomic_halt) is not bool or type(verify_readback) is not bool or type(allow_flash) is not bool:
+            raise InputError("atomic_halt, verify_readback, and allow_flash must be boolean")
         data = hex_bytes(data_hex)
         memory_range(address, len(data))
+        probe = self.require_probe()
+        self._check_writable_memory_span(address, len(data), allow_flash=allow_flash)
         with self._with_optional_halt(atomic_halt):
             if expected_hex is not None and self.read_memory(address, len(data))["hex"] != hex_bytes(expected_hex).hex():
                 raise InputError("Expected old value mismatch; no write performed")
-            probe = self.require_probe()
             clear_diagnostics(probe)
             if self._verified_segments and any(
                 address < seg_addr + len(seg_data) and seg_addr < address + len(data)
@@ -977,23 +1023,44 @@ class Workbench:
             "firmware_verified": self.verified == symbols.info["sha256"],
         }
 
+    def _resolve_writable_symbols(self, generation: str | None):
+        if generation is not None:
+            return self._require_verified_generation(generation)
+        symbols = self.require_symbols()
+        self.require_probe()
+        if self.verified != symbols.info["sha256"]:
+            segments = elf_section_segments(symbols.elf, include_ram_vma=False) or elf_section_segments(symbols.elf)
+            if not segments:
+                raise InputError("Verify the current ELF image against target Flash before symbolic writes")
+            try:
+                matched = self._anchors_match(segments)
+            except Exception:
+                with self._with_optional_halt(True):
+                    matched = self._anchors_match(segments)
+            if not matched:
+                raise InputError("Verify the current ELF image against target Flash before symbolic writes")
+            self.verified = symbols.info["sha256"]
+            self._verification_source = "anchor_fast_check"
+        return symbols
+
     def write_variable(
         self,
         name: str,
         value: int | float,
-        generation: str,
+        generation: str | None = None,
         confirm: bool = False,
         expected_hex: str | None = None,
         atomic_halt: bool = False,
         verify_readback: bool = True,
     ):
-        symbols = self._require_verified_generation(generation)
+        approval(confirm)
+        symbols = self._resolve_writable_symbols(generation)
         data = symbols.encode(name, value)
         address, size, encoding, typ = symbols.resolve(name)
         return self.write_memory(
             address,
             data.hex(),
-            confirm,
+            True,
             expected_hex,
             atomic_halt=atomic_halt,
             verify_readback=verify_readback,
@@ -1002,7 +1069,7 @@ class Workbench:
     def write_variables(
         self,
         writes: list[dict],
-        generation: str,
+        generation: str | None = None,
         confirm: bool = False,
         atomic_halt: bool = False,
         verify_readback: bool = True,
@@ -1012,7 +1079,7 @@ class Workbench:
             raise InputError("atomic_halt and verify_readback must be boolean")
         if not isinstance(writes, list) or not 1 <= len(writes) <= 16:
             raise InputError("Supply 1..16 variable writes")
-        symbols = self._require_verified_generation(generation)
+        symbols = self._resolve_writable_symbols(generation)
         encoded = []
         for item in writes:
             if not isinstance(item, dict) or not {"name", "value"} <= set(item) or not set(item) <= {"name", "value", "expected_hex"}:
@@ -1022,6 +1089,7 @@ class Workbench:
                 raise InputError("Each variable name must be a string")
             data = symbols.encode(name, item["value"])
             address, _, _, _ = symbols.resolve(name)
+            self._check_writable_memory_span(address, len(data), allow_flash=False)
             expected_hex = item.get("expected_hex")
             if expected_hex is not None and len(hex_bytes(expected_hex)) != len(data):
                 raise InputError("expected_hex length must match variable size")
@@ -1038,18 +1106,53 @@ class Workbench:
             "atomic": bool(atomic_halt),
         }
 
-    def verify_image(
-        self,
-        path: str,
-        base_address: int | None = None,
-        ranges: list[dict] | None = None,
-        halt_during_verify: bool = False,
-    ):
-        if type(halt_during_verify) is not bool:
-            raise InputError("halt_during_verify must be boolean")
-        info, segments = images(path, base_address)
-        if ranges is not None:
-            segments = clip_segments(segments, ranges)
+    def read_typed(self, address: int, type_name: str, count: int = 1, require_ram: bool = True):
+        integer(address)
+        integer(count, 1, 256)
+        if type(require_ram) is not bool:
+            raise InputError("require_ram must be boolean")
+        if not isinstance(type_name, str) or not type_name.strip():
+            raise InputError("Explicit C type_name required")
+        symbols = self.require_symbols()
+        elem_size, _, typ = symbols.resolve_type(type_name)
+        total_size = elem_size * count
+        memory_range(address, total_size, 4096)
+        self.require_probe()
+        if address == 0:
+            raise InputError("Null pointer (0x00000000)")
+        if require_ram:
+            if address < 64:
+                raise InputError(f"Pointer 0x{address:08X} is in NULL/vector range")
+            f_spans = list(flash_spans(self.device_info)) if self.device_info else []
+            f_spans.extend((a, a + s) for a, s in symbols.readonly_flash_ranges() if s > 0)
+            for f_start, f_end in f_spans:
+                if f_start < address + total_size and address < f_end:
+                    raise InputError(
+                        f"Pointer 0x{address:08X} points into Flash (0x{f_start:08X}..0x{f_end:08X}), not RAM; "
+                        "pass require_ram=false to decode Flash constants"
+                    )
+            r_spans = []
+            if self.device_info and int(self.device_info.get("ram_size", 0)) > 0:
+                ra = int(self.device_info["ram_address"])
+                r_spans.append((ra, ra + int(self.device_info["ram_size"])))
+            r_spans.extend((a, a + s) for a, s in symbols.ram_ranges() if s > 0)
+            if r_spans and not any(rs <= address and address + total_size <= re for rs, re in r_spans):
+                raise InputError(
+                    f"Pointer 0x{address:08X} (+{total_size} B) is outside target RAM; "
+                    "pass require_ram=false for MMIO or unlisted SRAM"
+                )
+        raw = bytes.fromhex(self.read_memory(address, total_size)["hex"])
+        decoded = [symbols.decode_type(typ, raw[i * elem_size:(i + 1) * elem_size]) for i in range(count)]
+        return {
+            "address": address,
+            "type": type_name,
+            "element_size": elem_size,
+            "count": count,
+            "value": decoded[0] if count == 1 else decoded,
+            "generation": symbols.info["sha256"],
+        }
+
+    def _verify_segments(self, segments, halt_during_verify: bool = False):
         probe = self.require_probe()
         with self._with_optional_halt(halt_during_verify):
             for address, data in segments:
@@ -1078,6 +1181,20 @@ class Workbench:
         self._verified_segments = list(segments)
         self._verification_source = "session"
         self._save_verified_segments(segments, skip_live_anchors=halt_during_verify)
+
+    def verify_image(
+        self,
+        path: str,
+        base_address: int | None = None,
+        ranges: list[dict] | None = None,
+        halt_during_verify: bool = False,
+    ):
+        if type(halt_during_verify) is not bool:
+            raise InputError("halt_during_verify must be boolean")
+        info, segments = images(path, base_address)
+        if ranges is not None:
+            segments = clip_segments(segments, ranges)
+        self._verify_segments(segments, halt_during_verify=halt_during_verify)
         if self.symbols and ((ranges is None and info["sha256"] == self.symbols.info["sha256"]) or self.symbols.matches_verified_segments(segments)):
             self.verified = self.symbols.info["sha256"]
         else:
@@ -1111,11 +1228,57 @@ class Workbench:
             "application_health": "caller must identify a meaningful counter; value changes alone do not prove full health",
         }
 
-    def core_registers(self):
+    def core_registers(self, include_arch: bool = False):
+        if type(include_arch) is not bool:
+            raise InputError("include_arch must be boolean")
         probe = self.require_probe()
         if not probe_halted(probe):
             raise InputError("Halt explicitly before a core-register snapshot")
-        return {probe.register_name(i).lower(): int(probe.register_read(i)) for i in probe.register_list()}
+        regs = {probe.register_name(i).lower(): int(probe.register_read(i)) for i in probe.register_list()}
+        if include_arch:
+            core_str = str((self.device_info or {}).get("core") or "")
+            if not core_str:
+                with contextlib.suppress(Exception):
+                    core_str = str(probe.core_name() or "")
+            if "cortex-m" in core_str.lower().replace("_", "-"):
+                with contextlib.suppress(Exception):
+                    icsr_raw = bytes.fromhex(timed_read(probe, 0xE000ED04, 4)["hex"])
+                    icsr = int.from_bytes(icsr_raw, "little")
+                    vectactive = icsr & 0x1FF
+                    regs["arch"] = {
+                        "icsr": icsr,
+                        "vectactive": vectactive,
+                        "in_isr": vectactive != 0,
+                        "irqn": (vectactive - 16) if vectactive >= 16 else None,
+                    }
+        return regs
+
+    def wait_halt(self, timeout_s: float = 5.0, poll_ms: float = 5.0, include_arch: bool = True):
+        number(timeout_s, 0.0, 300.0)
+        number(poll_ms, 0.5, 1000.0)
+        if type(include_arch) is not bool:
+            raise InputError("include_arch must be boolean")
+        probe = self.require_probe()
+        start = time.monotonic()
+        deadline = start + float(timeout_s)
+        interval = float(poll_ms) / 1000.0
+        while True:
+            clear_diagnostics(probe)
+            if probe_halted(probe):
+                return {
+                    "halted": True,
+                    "timed_out": False,
+                    "waited_ms": round((time.monotonic() - start) * 1000.0, 2),
+                    "registers": self.core_registers(include_arch=include_arch),
+                }
+            now = time.monotonic()
+            if now >= deadline:
+                return {
+                    "halted": False,
+                    "timed_out": True,
+                    "waited_ms": round((now - start) * 1000.0, 2),
+                }
+            time.sleep(min(interval, deadline - now))
 
     def debug_control(self, action: str, confirm: bool = False):
         approval(confirm)
@@ -1265,12 +1428,35 @@ class Workbench:
             raise InputError("Connect to an explicit probe and device first")
         arguments = json.loads(json.dumps(arguments, allow_nan=False))
         if operation == "program":
-            if "path" not in arguments or not isinstance(arguments["path"], str):
-                raise InputError("Program requires an explicit image path")
-            actual = file_info(arguments["path"])["sha256"]
-            if arguments.get("expected_sha256", actual) != actual:
-                raise InputError("Requested image hash does not match the file")
-            arguments["expected_sha256"] = actual
+            has_path = arguments.get("path") is not None
+            has_paths = arguments.get("paths") is not None
+            if has_path and has_paths:
+                raise InputError("Supply either path or paths, not both")
+            if has_paths:
+                plist = arguments["paths"]
+                if (
+                    not isinstance(plist, list)
+                    or not 1 <= len(plist) <= 16
+                    or any(not isinstance(p, str) or not p.strip() for p in plist)
+                ):
+                    raise InputError("paths requires 1..16 explicit image file paths")
+                if len(plist) > 1 and (
+                    arguments.get("base_address") is not None or arguments.get("expected_sha256") is not None
+                ):
+                    raise InputError(
+                        "base_address and expected_sha256 apply only to a single image; use ELF/HEX files for multi-image program"
+                    )
+                actuals = [file_info(p)["sha256"] for p in plist]
+                if len(plist) == 1 and arguments.get("expected_sha256", actuals[0]) != actuals[0]:
+                    raise InputError("Requested image hash does not match the file")
+                arguments["expected_sha256s"] = actuals
+            else:
+                if "path" not in arguments or not isinstance(arguments["path"], str) or not arguments["path"].strip():
+                    raise InputError("Program requires an explicit image path")
+                actual = file_info(arguments["path"])["sha256"]
+                if arguments.get("expected_sha256", actual) != actual:
+                    raise InputError("Requested image hash does not match the file")
+                arguments["expected_sha256"] = actual
         payload = {"operation": operation, "arguments": arguments, "target": self.selection}
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
         with self.db_lock:
@@ -1315,7 +1501,7 @@ class Workbench:
 
     def program(
         self,
-        path: str,
+        path: str | None = None,
         allowed_ranges: list[dict] | None = None,
         base_address: int | None = None,
         preserve_ranges: list[dict] | None = None,
@@ -1325,9 +1511,9 @@ class Workbench:
         expected_sha256: str | None = None,
         request_id: str | None = None,
         confirm: bool = False,
+        paths: list[str] | None = None,
     ):
         arguments = {
-            "path": path,
             "base_address": base_address,
             "allowed_ranges": allowed_ranges,
             "preserve_ranges": preserve_ranges,
@@ -1335,6 +1521,10 @@ class Workbench:
             "reset_before": reset_before,
             "reset_after": reset_after,
         }
+        if path is not None:
+            arguments["path"] = path
+        if paths is not None:
+            arguments["paths"] = paths
         if expected_sha256 is not None:
             arguments["expected_sha256"] = expected_sha256
         return self._execute_sync_job("program", arguments, request_id=request_id, confirm=confirm)
@@ -1433,7 +1623,7 @@ class Workbench:
 
     def _program(
         self,
-        path: str,
+        path: str | None = None,
         base_address: int | None = None,
         allowed_ranges: list[dict] | None = None,
         reset_after: bool = False,
@@ -1441,6 +1631,8 @@ class Workbench:
         preserve_ranges: list[dict] | None = None,
         preserve_backup_dir: str | None = None,
         reset_before: bool = True,
+        paths: list[str] | None = None,
+        expected_sha256s: list[str] | None = None,
     ):
         probe = self.require_probe()
         if self.rtt:
@@ -1462,15 +1654,36 @@ class Workbench:
             backup_root = Path(preserve_backup_dir).expanduser().resolve()
             if backup_root.exists() and not backup_root.is_dir():
                 raise InputError("preserve_backup_dir exists and is not a directory")
-        snapshot = self.directory / (uuid.uuid4().hex + Path(path).suffix)
+        targets = list(zip(paths, expected_sha256s or [])) if paths is not None else [(path, expected_sha256)]
+        snapshots = []
         flash_hex = None
-        raw = Path(path).read_bytes()
-        if len(raw) > 64 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != expected_sha256:
-            raise InputError("Image changed since job submission or exceeds size limit")
-        with snapshot.open("xb") as stream:
-            stream.write(raw)
         try:
-            info, segments = images(snapshot, base_address)
+            orig_infos = []
+            raws = []
+            per_image_segments = []
+            for orig_p, exp_hash in targets:
+                raw = Path(orig_p).read_bytes()
+                if len(raw) > 64 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != exp_hash:
+                    raise InputError("Image changed since job submission or exceeds size limit")
+                snap = self.directory / (uuid.uuid4().hex + Path(orig_p).suffix)
+                with snap.open("xb") as stream:
+                    stream.write(raw)
+                snapshots.append(snap)
+                raws.append(raw)
+                orig_infos.append(file_info(orig_p))
+                _, segs = images(snap, base_address if len(targets) == 1 else None)
+                per_image_segments.append(segs)
+
+            all_segments = [seg for segs in per_image_segments for seg in segs]
+            all_segments.sort(key=lambda item: item[0])
+            if len(targets) > 1:
+                prev_end = -1
+                for seg_addr, seg_data in all_segments:
+                    if seg_addr < prev_end:
+                        raise InputError(f"Overlapping image segments at 0x{seg_addr:08X} across programmed files")
+                    prev_end = seg_addr + len(seg_data)
+            segments = all_segments
+
             if allowed_ranges is not None:
                 for address, data in segments:
                     if not any(r["address"] <= address and address + len(data) <= r["address"] + r["size"] for r in allowed_ranges):
@@ -1481,7 +1694,9 @@ class Workbench:
                     flash_check.extend((r["address"], r["size"]) for r in allowed_ranges)
                 if preserve_ranges:
                     flash_check.extend((r["address"], r["size"]) for r in preserve_ranges)
-                ram_check = elf_file_ram_ranges(snapshot)
+                ram_check = []
+                for snap in snapshots:
+                    ram_check.extend(elf_file_ram_ranges(snap))
                 if not ram_check and self.symbols is not None:
                     ram_check = self.symbols.ram_ranges()
                 fit = check_device_fit(
@@ -1507,9 +1722,10 @@ class Workbench:
                                     f"overlaps preserved range 0x{r_start:08X}..0x{r_end:08X}; "
                                     "program an image aligned outside preserved sectors"
                                 )
-            flash_path = info["path"]
-            flash_base = base_address or 0
-            if raw.startswith(b"\x7fELF"):
+            if len(targets) == 1 and not raws[0].startswith(b"\x7fELF"):
+                flash_path = str(snapshots[0].resolve())
+                flash_base = base_address or 0
+            else:
                 flash_hex = self.directory / (uuid.uuid4().hex + ".hex")
                 write_intel_hex(flash_hex, segments)
                 flash_path = str(flash_hex)
@@ -1587,7 +1803,41 @@ class Workbench:
                     probe.flash_file(flash_path, flash_base)
                 if not probe_halted(probe):
                     probe.halt()
-                result = self.verify_image(info["path"], base_address)
+                if len(targets) == 1:
+                    result = self.verify_image(str(snapshots[0]), base_address)
+                    result["source"] = orig_infos[0]
+                else:
+                    self._verify_segments(segments, halt_during_verify=False)
+                    if self.symbols and self.symbols.matches_verified_segments(segments):
+                        self.verified = self.symbols.info["sha256"]
+                    else:
+                        self.verified = None
+                    result = {
+                        "verified": True,
+                        "source": orig_infos[-1],
+                        "sources": orig_infos,
+                        "ranges": [{"address": a, "size": len(d)} for a, d in segments],
+                        "symbols_verified": bool(self.symbols and self.verified == self.symbols.info["sha256"]),
+                    }
+                    if self.symbols:
+                        result["generation"] = self.symbols.info["sha256"]
+                if self.symbols is None:
+                    elf_candidates = []
+                    for (orig_p, _), raw, segs in zip(targets, raws, per_image_segments):
+                        if raw.startswith(b"\x7fELF") and segs:
+                            with contextlib.suppress(Exception):
+                                sym = Symbols(orig_p)
+                                if sym.dwarf is not None and (sym.variables or sym.types):
+                                    elf_candidates.append((segs[0][0], sym))
+                    if elf_candidates:
+                        elf_candidates.sort(key=lambda item: item[0])
+                        chosen = elf_candidates[-1][1]
+                        self.symbols = chosen
+                        self.verified = chosen.info["sha256"]
+                        self._verification_source = "session"
+                        result["symbols_verified"] = True
+                        result["generation"] = self.verified
+                        result["auto_loaded_symbols"] = chosen.info["path"]
                 for region in preserved:
                     r_addr, r_size, expected_bytes = region["address"], region["size"], region["data"]
                     for offset in range(0, r_size, 4096):
@@ -1613,8 +1863,9 @@ class Workbench:
                 self._clear_verification(persist=True)
                 raise RuntimeError(f"Programming effect may be partial: {enrich_probe_error(probe, exc)}") from exc
         finally:
-            with contextlib.suppress(OSError):
-                snapshot.unlink(missing_ok=True)
+            for snap in snapshots:
+                with contextlib.suppress(OSError):
+                    snap.unlink(missing_ok=True)
             if flash_hex is not None:
                 with contextlib.suppress(OSError):
                     flash_hex.unlink(missing_ok=True)
@@ -1701,14 +1952,16 @@ OPERATIONS = {
     "dump_memory": "Save a bounded large RAM/Flash range to a new file with completion manifest and optional atomic_halt",
     "write_regions": "Authorized ordered non-atomic batch writes with mandatory readback",
     "set_speed": "Set an explicit SDK debug clock after stopping RTT; no performance guarantee",
-    "write_memory": "Authorized RAM/MMIO write with old-value guard and mandatory readback; side effects remain caller responsibility",
+    "write_memory": "Authorized RAM/MMIO write (rejects Flash/NULL by default) with old-value guard and readback",
     "read_variable": "Typed symbol read, reporting image verification status",
     "read_variables": "Batch typed symbol reads sharing merged memory spans",
-    "write_variable": "Authorized scalar write requiring current verified symbol generation",
+    "write_variable": "Authorized scalar write (auto-checks ELF Flash anchors when generation is omitted)",
     "write_variables": "Authorized batch scalar writes sharing optional halt window",
+    "read_typed": "Safely dereference and decode a runtime RAM pointer using DWARF C struct/typedef layout",
     "verify_image": "Compare programmed ELF/HEX/BIN bytes to target without programming",
     "check_heartbeat": "Compare a caller-identified counter over time without resetting the target",
-    "core_registers": "Read registers of explicitly halted core",
+    "core_registers": "Read registers of explicitly halted core (optional Cortex-M arch ICSR/IRQ status)",
+    "wait_halt": "Wait in-process for breakpoint/halt hit and return halted core/arch register snapshot",
     "debug_control": "Authorized halt/resume/step; affects target timing",
     "breakpoint": "List/create/clear only session-owned instruction breakpoints",
     "rtt_start": "Start RTT using explicit CB address or SDK discovery",
@@ -1717,7 +1970,7 @@ OPERATIONS = {
     "rtt_write": "Authorized bounded binary RTT input; partial writes are not retried",
     "rtt_stop": "Stop this session RTT",
     "fault_snapshot": "Architecture-aware halted Cortex-M snapshot; basic frame address must be supplied",
-    "program": "Synchronous journaled Flash program with watchdog-safe pre-reset, readback, and preserved-range checks",
+    "program": "Synchronous single- or multi-image Flash program (e.g. Boot+APP in one pass) with readback and auto-symbols",
     "reset": "Synchronous journaled target reset (halt=false runs target, halt=true stops at reset vector)",
     "erase": "Synchronous journaled chip erase matching explicit device name",
     "start_job": "Journaled asynchronous program/erase/reset/capture; acceptance is not completion",

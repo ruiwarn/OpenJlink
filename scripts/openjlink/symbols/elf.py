@@ -120,17 +120,20 @@ def _merge_segments(pairs):
     return [(addr, bytes(data)) for addr, data in merged]
 
 
-def elf_section_segments(elf):
+def elf_section_segments(elf, include_ram_vma=True):
     load_segs = [s for s in elf.iter_segments() if s["p_type"] == "PT_LOAD" and s["p_filesz"]]
     pairs = []
     for sec in elf.iter_sections():
-        if not (sec["sh_flags"] & 2) or sec["sh_type"] == "SHT_NOBITS" or sec["sh_size"] == 0:
+        flags = int(sec["sh_flags"])
+        if not (flags & 2) or sec["sh_type"] == "SHT_NOBITS" or sec["sh_size"] == 0:
             continue
         sec_off, sec_size, sec_addr = int(sec["sh_offset"]), int(sec["sh_size"]), int(sec["sh_addr"])
         in_file = [s for s in load_segs if int(s["p_offset"]) <= sec_off and sec_off + sec_size <= int(s["p_offset"]) + int(s["p_filesz"])]
         seg = next((s for s in in_file if int(s["p_vaddr"]) <= sec_addr <= int(s["p_vaddr"]) + int(s["p_memsz"])), in_file[0] if in_file else None)
         if seg is not None:
             lma = int(seg["p_paddr"]) + (sec_off - int(seg["p_offset"]))
+            if not include_ram_vma and (flags & 1) and lma == sec_addr:
+                continue
             pairs.append((lma, sec.data()))
     return _merge_segments(pairs)
 
@@ -549,6 +552,9 @@ class Symbols:
 
     def flash_ranges(self):
         return [(addr, len(data)) for addr, data in elf_section_segments(self.elf)]
+
+    def readonly_flash_ranges(self):
+        return [(addr, len(data)) for addr, data in elf_section_segments(self.elf, include_ram_vma=False)]
 
     def ram_ranges(self):
         return elf_ram_ranges(self.elf)

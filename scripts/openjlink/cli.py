@@ -19,7 +19,7 @@ def emit(value, compact=False):
     print(json.dumps(value, ensure_ascii=False, allow_nan=False, **kwargs), flush=True)
 
 
-def _resolve_idle_timeout(value):
+def _resolve_idle_timeout(value, interactive_default=False):
     if value is not None:
         return max(0.0, float(value))
     raw = os.environ.get("OPENJLINK_IDLE_TIMEOUT")
@@ -28,7 +28,7 @@ def _resolve_idle_timeout(value):
             return max(0.0, float(raw))
         except ValueError:
             pass
-    return 0.0
+    return 1800.0 if interactive_default else 0.0
 
 
 def _iter_requests(batch_arg, workbench=None, idle_timeout_s=0.0):
@@ -167,11 +167,12 @@ def main(argv=None):
     compact_help = "Omit repeated hashes, timestamps, and boilerplate prose"
     wait_help = "Max seconds to wait in FIFO queue when probe/state is busy (0 for fail-fast)"
     queue_help = "Max queued processes allowed per probe"
+    default_compact = os.environ.get("OPENJLINK_COMPACT", "").strip().lower() in ("1", "true", "yes", "on")
     ops = catalog()
     parser = argparse.ArgumentParser(prog="openjlink")
     parser.add_argument("--version", action="version", version="OpenJlink " + __version__)
     parser.add_argument("--state-dir", help=state_help)
-    parser.add_argument("--compact", action="store_true", default=False, help=compact_help)
+    parser.add_argument("--compact", action="store_true", default=default_compact, help=compact_help)
     parser.add_argument("--wait-timeout", type=float, default=None, help=wait_help)
     parser.add_argument("--queue-limit", type=lambda v: int(v, 0), default=None, help=queue_help)
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -266,8 +267,8 @@ def main(argv=None):
                     conn_device = env_dev
                 else:
                     raise ValueError("--device is required when connecting with --serial")
-        oneshot_ready = args.mode != "session" and (conn_device is not None or conn_symbols is not None)
-        if not args.state_dir and not oneshot_ready:
+        session_or_oneshot = args.mode == "session" or conn_device is not None or conn_symbols is not None
+        if not args.state_dir and not session_or_oneshot:
             raise ValueError("--state-dir is required for this operation")
         workbench = Workbench(
             args.state_dir,
@@ -296,7 +297,7 @@ def main(argv=None):
                 emit(result, compact=args.compact)
                 return int(failed)
             had_error = False
-            idle_timeout = _resolve_idle_timeout(args.idle_timeout)
+            idle_timeout = _resolve_idle_timeout(args.idle_timeout, interactive_default=(args.batch is None))
             for default_id, item in _iter_requests(args.batch, workbench=workbench, idle_timeout_s=idle_timeout):
                 request_id = default_id
                 try:

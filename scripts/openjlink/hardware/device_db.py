@@ -386,7 +386,9 @@ def compute_erased_sectors(segments, device_info):
     return [seen[key] for key in sorted(seen)]
 
 
-def _flash_spans(device_info):
+def flash_spans(device_info):
+    if not device_info:
+        return []
     banks = [b for b in (device_info.get("flash_banks") or []) if b.get("size", 0) > 0]
     if banks:
         return [(int(b["base_address"]), int(b["base_address"]) + int(b["size"])) for b in banks]
@@ -394,6 +396,9 @@ def _flash_spans(device_info):
         start = int(device_info["flash_address"])
         return [(start, start + int(device_info["flash_size"]))]
     return []
+
+
+_flash_spans = flash_spans
 
 
 def _range_covered_by_spans(start, end, spans):

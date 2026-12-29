@@ -1,11 +1,6 @@
-# Serial, RS485, and protocol workflows
+# Serial, RS485, and Modbus
 
-J-Link provides the debug connection; a separate USB adapter can provide UART/RS485. Confirm electrical interface, wiring, port, baud rate, data bits, parity, stop bits, protocol, and device address. Reusing a port name does not prove device identity.
-
-`serial_ports` lists ports. `serial_exchange` opens an explicit port, sends at most 4096 bytes, and receives at most 65536 bytes. Writes require authorization. It sends once without automatic retry and returns actual TX/RX and the host time interval. Received bytes may include unsolicited messages, so they do not establish request/response correlation. Binary data is passed through data_hex without terminal-text encoding.
-
-`modbus` uses Modbus RTU with zero retries and supports FC1/2/3/4/5/6/15/16. The task supplies slave, address, count, and values. Coil writes accept only 0/1; single writes accept one value; address-space overflow is rejected. Raw TX/RX are retained. A protocol ACK does not establish completion of mechanical or application actions. Inspect state after a lost reply instead of blindly replaying writes.
-
-For custom protocols, DLT645, CAN gateways, and similar workflows, reuse existing project testers and frame definitions. The generic toolkit does not embed application data identifiers, register maps, calibration flows, or action criteria. run_build can execute existing test entry points with explicit argv and collect logs/result files. Process exit codes do not establish physical action.
-
-Associate build/image identity, raw frames, RTT, variables, target events, and instrument records with the same experiment. Distinct host/target clocks need explicit synchronization or error bounds. Report software state changes, driver outputs, and actual contact/sensor outcomes separately.
+- `serial_ports` enumerates host serial ports.
+- `serial_exchange(port, data_hex="", baudrate=115200, parity="N", databits=8, stopbits=1, timeout=1, maximum=4096, confirm=false)` performs one bounded binary TX/RX exchange (serialized across processes via per-port file lock; `confirm=true` required when `data_hex` is non-empty).
+- `modbus(port, function, address, slave=1, count=1, values=None, ...)` runs one zero-retry Modbus RTU exchange (`FC 1/2/3/4/5/6/15/16`) and returns decoded values plus raw `tx`/`rx` frames.
+- For project-specific protocols (such as DL/T 645, DL/T 698, or CAN gateways), reuse the project's existing protocol libraries or invoke its test suite via `run_build`.

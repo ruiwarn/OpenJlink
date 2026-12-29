@@ -7,6 +7,7 @@ import re
 import shutil
 import struct
 import sys
+from openjlink.locking import format_permission_hint
 
 _LIBRARIES = {}
 _DIAG_KEYWORDS = ("fail", "error", "timeout", "cannot", "could not", "not halted", "refused", "unsecure", "locked")
@@ -284,13 +285,12 @@ def drain_diagnostics(probe):
 
 def enrich_probe_error(probe, exc):
     details = drain_diagnostics(probe)
-    if not details:
-        return str(exc)
     base = str(exc).strip()
-    joined = "; ".join(details[-3:])
-    if joined.lower() in base.lower():
-        return base
-    return f"{base} (J-Link SDK: {joined})"
+    if details:
+        joined = "; ".join(details[-3:])
+        if joined.lower() not in base.lower():
+            base = f"{base} (J-Link SDK: {joined})"
+    return format_permission_hint(exc, base)
 
 
 def _load_library(dll_path=None):
@@ -356,6 +356,11 @@ def inventory(dll_path=None):
     try:
         return [{"serial": int(p.SerialNumber), "product": p.acProduct.decode(errors="replace"),
                  "connection": int(p.Connection)} for p in probe.connected_emulators()]
+    except Exception as exc:
+        msg = format_permission_hint(exc)
+        if msg != str(exc).strip():
+            raise type(exc)(msg) from exc
+        raise
     finally:
         probe.close()
 
