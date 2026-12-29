@@ -1,0 +1,21 @@
+scripts/openjlink/locking.py
+  s_2e639abe75f7c0::t_903c23dd471b04 17-20,36
+tests/test_v025_dev_flow_and_win_perms.py
+  s_2e639abe75f7c0::t_386787cf99797f 182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.0",
+  "base_commit_sha": "86c526995aca2bcad17fc7f364f3fc7410a3d8df",
+  "prompts": {},
+  "sessions": {
+    "s_2e639abe75f7c0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bf74-89f4-7673-8b75-e4d604b912f9",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "cloudcli <cloudli@mail.com>"
+    }
+  }
+}
